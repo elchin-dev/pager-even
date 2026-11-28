@@ -1406,6 +1406,7 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
   let pendingInboxTimer: number | null = null
   let fallbackPollTimer: number | null = null
   let isRefreshingInbox = false
+  let pendingInboxRetry = false
   let stopSse: (() => void) | null = null
 
   let activeCard: MessageCard | null = null
@@ -1543,7 +1544,11 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     prefetched?: Promise<import('../lib/api').InboxResponse>,
     forceRebuild = false,
   ): Promise<void> {
-    if (disposed || (screen !== 'inbox' && screen !== 'inbox-error') || isRefreshingInbox) {
+    if (disposed || (screen !== 'inbox' && screen !== 'inbox-error')) {
+      return
+    }
+    if (isRefreshingInbox) {
+      pendingInboxRetry = true
       return
     }
     isRefreshingInbox = true
@@ -1594,6 +1599,10 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
       }
     } finally {
       isRefreshingInbox = false
+      if (pendingInboxRetry && !disposed && (screen === 'inbox' || screen === 'inbox-error')) {
+        pendingInboxRetry = false
+        void refreshInboxNow()
+      }
     }
   }
 
