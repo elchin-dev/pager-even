@@ -241,8 +241,9 @@ export async function analyzeNoteText(params: {
           })
           .join('\n')
         const res = await provider.completeJson({
-          system: `Determine whether the user's note is related to any of the upcoming calendar meetings (by topic, project, course, person, or context).
-If it clearly relates to one meeting, return its 0-based index; otherwise return null.
+          system: `Determine whether the user's note is EXPLICITLY related to one of the upcoming calendar meetings (by topic, project, course, person, or context).
+Return null by default! ONLY return a 0-based index if the note clearly and specifically belongs to that meeting.
+General personal notes, food preferences (e.g. "любимое блюдо"), family notes, or unrelated reminders MUST ALWAYS return null. Never guess or force a match.
 Output ONLY raw JSON: {"matchedIndex": number | null}.`,
           user: `Note:\n${params.text.slice(0, 500)}\n\nUpcoming meetings:\n${listText}`,
           schema: NOTE_MEETING_MATCH_SCHEMA,
