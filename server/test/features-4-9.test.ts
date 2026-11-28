@@ -1280,3 +1280,52 @@ test('deleted_business_messages removes message from DB and st:chats:clear clear
     sqlite.close()
   }
 })
+
+test('findRelevantNotes matches food/preference notes for dinner questions', () => {
+  const { sqlite, db } = createDb(':memory:')
+  runMigrations(db)
+
+  try {
+    const nowMs = Date.now()
+    db.insert(users)
+      .values({
+        id: 1,
+        tgUserId: 1001,
+        tgName: 'Owner',
+        businessConnectionId: 'bc_food_1',
+        canReply: true,
+        isEnabled: true,
+        tz: 'Asia/Tashkent',
+        createdAt: nowMs,
+      })
+      .run()
+
+    db.insert(notes)
+      .values([
+        {
+          userId: 1,
+          text: 'Я люблю куриный суп',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+        {
+          userId: 1,
+          text: 'Оплатить интернет в пятницу',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+      ])
+      .run()
+
+    const matched = findRelevantNotes(
+      db,
+      1,
+      'Что приготовить на ужин, котлеты или что-то другое?',
+      3,
+    )
+    assert.equal(matched.length, 1)
+    assert.match(matched[0]!.text, /куриный суп/i)
+  } finally {
+    sqlite.close()
+  }
+})

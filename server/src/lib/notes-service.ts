@@ -45,6 +45,9 @@ const DOMAIN_SYNONYMS: Array<RegExp[]> = [
   [/сайт|лендинг|дизайн|разработ|проект|макет|тз|под ключ/iu],
   [/адрес|офис|локац|где|куда|этаж/iu],
   [/реквизит|карт|счет|счёт|инн|перевод/iu],
+  [
+    /еда|еду|ужин|обед|завтрак|приготов|готов|суп|борщ|котлет|мяс|куриц|курин|рыб|паст|плов|салат|пицц|блюд|вкус|люблю|любим|предпочт|хочу|аллерг|dinner|lunch|breakfast|cook|food|eat|soup|chicken|prefer|favorite|allergy/iu,
+  ],
 ]
 
 function tokenizeMeaningful(text: string): string[] {
@@ -108,6 +111,20 @@ export function findRelevantNotes(
     .sort((a, b) => b.score - a.score)
     .slice(0, maxNotes)
     .map(({ id, text }) => ({ id, text }))
+}
+
+export function getRecentNotesForContext(
+  db: AppDb,
+  userId: number,
+  maxNotes = 5,
+): Array<{ id: number; text: string }> {
+  return db
+    .select({ id: notes.id, text: notes.text })
+    .from(notes)
+    .where(eq(notes.userId, userId))
+    .orderBy(desc(notes.updatedAt), desc(notes.id))
+    .limit(maxNotes)
+    .all()
 }
 
 export function matchNoteToCalendarMeeting(

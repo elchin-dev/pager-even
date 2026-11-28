@@ -22,7 +22,7 @@ import {
   rescheduleMeetingByMinutes,
   sendLateNoticeForMeeting,
 } from '../lib/meetings-service.js'
-import { findRelevantNotes } from '../lib/notes-service.js'
+import { findRelevantNotes, getRecentNotesForContext } from '../lib/notes-service.js'
 import { evaluateProposedMeeting } from '../lib/schedule-conflict.js'
 import { invalidateHomeCalendarCache } from '../routes/home.js'
 import { getUserSettings } from '../routes/settings.js'
@@ -401,7 +401,9 @@ export function createBot(
     nowMs: number
     provider: LlmProvider | null
   }) {
-    const relevantNotes = findRelevantNotes(db, params.ownerId, params.text, 3)
+    const matchedNotes = findRelevantNotes(db, params.ownerId, params.text, 3)
+    const relevantNotes =
+      matchedNotes.length > 0 ? matchedNotes : getRecentNotesForContext(db, params.ownerId, 5)
 
     // 1) Check Google Calendar BEFORE calling LLM so AI gets exact busy/free facts
     let calendarConnected = false
