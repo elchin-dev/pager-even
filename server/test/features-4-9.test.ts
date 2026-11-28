@@ -5,18 +5,34 @@ import type { UserFromGetMe } from 'grammy/types'
 import type { LlmProvider } from '../src/ai/provider.js'
 import { createApp } from '../src/app.js'
 import { createBot } from '../src/bot/index.js'
-import { buildChannelsView, buildNotesListView, buildSettingsView } from '../src/bot/management.js'
+import {
+  buildCalendarView,
+  buildChannelsView,
+  buildNoteDetailView,
+  buildNotesListView,
+  buildSettingsView,
+  buildStartView,
+} from '../src/bot/management.js'
 import { createDb } from '../src/db/index.js'
 import { runMigrations } from '../src/db/migrate.js'
 import { channels, devices, googleAccounts, messages, notes, users } from '../src/db/schema.js'
 import { encryptSecret, generateDeviceToken, sha256Hex } from '../src/lib/crypto.js'
 import {
+  extractExternalUrlsFromPost,
+  isSafePublicHttpUrl,
   parseTelegramPublicChannelHtml,
+  summarizeChannelPostWithLink,
   syncSingleChannel,
 } from '../src/lib/digest-service.js'
 import { subscribeUserEvents, type UserEvent } from '../src/lib/events.js'
 import type { CalendarEventItem, GoogleCalendarClient } from '../src/lib/google-calendar.js'
-import { analyzeNoteText, findRelevantNotes, runTaskAndPromiseReminderTick } from '../src/lib/notes-service.js'
+import {
+  analyzeNoteText,
+  cleanVoiceNoteTranscript,
+  findRelevantNotes,
+  pruneEndedMeetingNotes,
+  runTaskAndPromiseReminderTick,
+} from '../src/lib/notes-service.js'
 import { generateMeetingBriefSummary } from '../src/lib/meetings-service.js'
 import { parseProposedMeetingTime } from '../src/lib/time-parser.js'
 import { createMeetingsRouter } from '../src/routes/meetings.js'
@@ -324,8 +340,7 @@ test('Prompt 4 & 5: voice notes, relevant-note filtering for replies, task remin
       },
     })
     assert.equal(fired, 2) // 1 due task ("Выпить воды") + 1 due promise ("Скинуть Азизу КП")
-    assert.ok(botMessages.some((t) => t.includes('Выпить воды')))
-    assert.ok(botMessages.some((t) => t.includes('Скинуть Азизу КП') && t.includes('14:52')))
+    assert.equal(botMessages.length, 0) // Reminders go only to glasses, not Telegram bot
     assert.equal(sseEvents.length, 2)
     unsub()
   } finally {
@@ -756,15 +771,244 @@ test('Prompt 8 & 9: public t.me/s/<channel> digest scraper, 30m rate limit, Home
 
     const settingsView = buildSettingsView(db, 1)
     assert.match(settingsView.text, /Очки: подключены/)
-    assert.ok(settingsView.replyMarkup.inline_keyboard.length >= 3)
+    assert.ok(settingsView.replyMarkup.inline_keyboard.length >= 2)
 
     const notesView = buildNotesListView(db, 1)
     assert.match(notesView.text, /1\. Тестовая заметка/)
-    assert.equal(notesView.replyMarkup.inline_keyboard[0]?.length, 4)
+    assert.equal(notesView.replyMarkup.inline_keyboard[0]?.[0]?.callback_data, 'nt:view:1')
+
+    const noteDetail = buildNoteDetailView(db, 1, 1)!
+    assert.match(noteDetail.text, /Тестовая заметка/)
+    assert.ok(
+      noteDetail.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'nt:edit:1'),
+    )
+    assert.ok(
+      noteDetail.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'nt:delask:1'),
+    )
+
+    const calView = buildCalendarView(db, 1)
+    assert.match(calView.text, /Google Calendar/)
+    assert.ok(
+      calView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'st:google:connect'),
+    )
 
     const channelsView = buildChannelsView(db, 1)
     assert.match(channelsView.text, /Крипто Daily/)
     assert.ok(channelsView.replyMarkup.inline_keyboard.length >= 2)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('Digest link extraction, SSRF guard, and AI link-briefing', async () => {
+  assert.equal(isSafePublicHttpUrl('https://habr.com/ru/articles/12345/'), true)
+  assert.equal(isSafePublicHttpUrl('https://t.me/somechannel/42'), false)
+  assert.equal(isSafePublicHttpUrl('http://127.0.0.1:8080/secret'), false)
+  assert.equal(isSafePublicHttpUrl('http://192.168.1.1/admin'), false)
+  assert.equal(isSafePublicHttpUrl('https://example.com/photo.png'), false)
+
+  const urls = extractExternalUrlsFromPost(
+    'Читайте <a href="https://example.com/news/1?utm=1&amp;ref=tg">подробнее</a> и https://t.me/chan/2',
+    'Читайте подробнее и https://t.me/chan/2',
+  )
+  assert.deepEqual(urls, ['https://example.com/news/1?utm=1&ref=tg'])
+
+  const mockProvider: LlmProvider = {
+    id: 'gemini',
+    model: 'mock',
+    async completeJson(opts) {
+      return opts.schema.parse({
+        gist: 'Вышел релиз Node 24 с ускорением',
+        linkBrief: 'В новой версии ускорили движок V8 и обновили встроенный fetch.',
+      })
+    },
+  }
+
+  const enriched = await summarizeChannelPostWithLink({
+    postText: 'Вышел важный релиз, подробности по ссылке',
+    links: ['https://example.com/node24'],
+    provider: mockProvider,
+    fetchLinked: async () => 'Node 24 release notes: V8 engine got faster and built-in fetch was updated with better streaming support.',
+    uiLang: 'ru',
+  })
+  assert.equal(enriched.gist, 'Вышел релиз Node 24 с ускорением')
+  assert.match(enriched.fullText, /По ссылке: В новой версии ускорили движок V8/)
+
+  const fallback = await summarizeChannelPostWithLink({
+    postText: 'Короткий пост без доступной статьи https://example.com/404',
+    provider: mockProvider,
+    fetchLinked: async () => null,
+    uiLang: 'ru',
+  })
+  assert.equal(fallback.fullText, 'Короткий пост без доступной статьи https://example.com/404')
+})
+
+test('Voice note transcript cleanup and multi-note meeting brief preserve links and all notes', async () => {
+  const { db, sqlite } = createDb(':memory:')
+  try {
+    runMigrations(db)
+    const nowMs = Date.parse('2026-11-28T10:00:00.000Z')
+    db.insert(users)
+      .values({ tgUserId: 901, tz: 'Asia/Tashkent', createdAt: nowMs })
+      .run()
+
+    const polished = await cleanVoiceNoteTranscript(
+      'Ну, э-э, запиши заметку: к встрече подготовить отчёт по PMBOK 8, короче, к 17:30.',
+      {
+        id: 'gemini',
+        model: 'mock',
+        async completeJson(opts) {
+          return opts.schema.parse({
+            text: 'Подготовить отчёт по PMBOK 8 к встрече в 17:30.',
+          })
+        },
+      },
+    )
+    assert.equal(polished, 'Подготовить отчёт по PMBOK 8 к встрече в 17:30.')
+
+    db.insert(notes)
+      .values([
+        {
+          userId: 1,
+          text: 'Первый пункт: проверить бюджет проекта',
+          meetingEventId: 'ev_multi_1',
+          meetingTitle: 'Синк',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+        {
+          userId: 1,
+          text: 'Второй пункт: согласовать дедлайн на 5 декабря',
+          meetingEventId: 'ev_multi_1',
+          meetingTitle: 'Синк',
+          createdAt: nowMs + 1000,
+          updatedAt: nowMs + 1000,
+        },
+      ])
+      .run()
+
+    // Even when AI omits the link, generateMeetingBriefSummary preserves URLs from existing description
+    const briefWithLink = await generateMeetingBriefSummary({
+      db,
+      userId: 1,
+      event: {
+        id: 'ev_multi_1',
+        summary: 'Синк по проекту',
+        description: 'Повестка и ссылка: https://meet.google.com/abc-defg-hij',
+        startMs: nowMs + 3600_000,
+        endMs: nowMs + 7200_000,
+        attendees: [],
+      },
+      matchedChats: [],
+      provider: {
+        id: 'gemini',
+        model: 'mock',
+        async completeJson(opts) {
+          return opts.schema.parse({
+            summary: 'Повестка. Заметки: 1) Проверить бюджет; 2) Согласовать дедлайн на 5 декабря.',
+          })
+        },
+      },
+      nowMs,
+    })
+    assert.match(briefWithLink, /Проверить бюджет/)
+    assert.match(briefWithLink, /Согласовать дедлайн на 5 декабря/)
+    assert.match(briefWithLink, /https:\/\/meet\.google\.com\/abc-defg-hij/)
+
+    // Fallback (no provider) also includes ALL attached notes + existing description
+    const briefFallback = await generateMeetingBriefSummary({
+      db,
+      userId: 1,
+      event: {
+        id: 'ev_multi_1',
+        summary: 'Синк по проекту',
+        description: 'https://meet.google.com/abc-defg-hij',
+        startMs: nowMs + 3600_000,
+        endMs: nowMs + 7200_000,
+        attendees: [],
+      },
+      matchedChats: [],
+      provider: null,
+      nowMs,
+    })
+    assert.match(briefFallback, /Первый пункт/)
+    assert.match(briefFallback, /Второй пункт/)
+    assert.match(briefFallback, /https:\/\/meet\.google\.com\/abc-defg-hij/)
+
+    // /start view shows glasses/calendar status + section-only navigation buttons
+    const startView = buildStartView(db, 1, 'test_pager_bot', 'Instructions')
+    assert.match(startView.text, /Google Calendar: не подключён/)
+    assert.ok(
+      startView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'menu:notes'),
+    )
+    assert.ok(
+      startView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'menu:calendar'),
+    )
+    assert.ok(
+      startView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'menu:devices'),
+    )
+
+    // pruneEndedMeetingNotes removes meeting-linked notes after meeting ends, preserving active/unlinked notes
+    db.insert(googleAccounts)
+      .values({
+        userId: 1,
+        email: 'user@example.com',
+        refreshTokenEnc: encryptSecret('mock_rt'),
+        scope: 'https://www.googleapis.com/auth/calendar',
+        updatedAt: nowMs,
+      })
+      .run()
+    db.insert(notes)
+      .values([
+        {
+          userId: 1,
+          text: 'Заметка к завершившейся встрече',
+          meetingEventId: 'ev_ended_1',
+          meetingTitle: 'Ретро 09:00',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+        {
+          userId: 1,
+          text: 'Обычная заметка без встречи',
+          meetingEventId: null,
+          meetingTitle: null,
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+      ])
+      .run()
+
+    const pruned = await pruneEndedMeetingNotes({
+      db,
+      userId: 1,
+      nowMs,
+      calendarClient: {
+        async listUpcomingEvents() {
+          return [
+            {
+              id: 'ev_ended_1',
+              summary: 'Ретро',
+              startMs: nowMs - 3600_000,
+              endMs: nowMs - 1800_000,
+              allDay: false,
+            },
+            {
+              id: 'ev_multi_1',
+              summary: 'Синк',
+              startMs: nowMs + 3600_000,
+              endMs: nowMs + 7200_000,
+              allDay: false,
+            },
+          ]
+        },
+      },
+    })
+    assert.equal(pruned, 1)
+    const remainingNotes = db.select().from(notes).where(eq(notes.userId, 1)).all()
+    assert.ok(!remainingNotes.some((n) => n.meetingEventId === 'ev_ended_1'))
+    assert.ok(remainingNotes.some((n) => n.meetingEventId === 'ev_multi_1'))
+    assert.ok(remainingNotes.some((n) => n.text === 'Обычная заметка без встречи'))
   } finally {
     sqlite.close()
   }

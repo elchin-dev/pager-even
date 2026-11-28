@@ -597,11 +597,11 @@ function createTestHarness(options?: {
   }
 
   const shutdown = async () => {
-    // Navigate to home via menu, wait for home screen, then double-click to dispose timers & SSE cleanly
-    emitEvent({ menuItemClickEvent: { itemID: 2 } })
-    await flush(30)
-    emitEvent({ sysEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } })
-    await flush(20)
+    // Double-click up to 6 times to unwind any nested screen back to home and dispose timers & SSE cleanly
+    for (let i = 0; i < 6; i++) {
+      emitEvent({ sysEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } })
+      await flush(25)
+    }
     try {
       sseController?.close()
     } catch {
@@ -725,14 +725,16 @@ test('E2E Flow 2: Meetings -> Brief -> Reschedule +30 min with 3s undo cancellat
     })
     await flush()
     const meetingsList = h.lastRender().listObject?.[0]?.itemContainer?.itemName ?? []
-    assert.equal(meetingsList.length, 2)
-    assert.match(meetingsList[0]!, /15:00\s+Standup/)
-    assert.match(meetingsList[0]!, /через 10 мин/)
-    assert.match(meetingsList[1]!, /завтра/)
+    assert.equal(meetingsList.length, 4)
+    assert.equal(meetingsList[0], '--- Сегодня ---')
+    assert.match(meetingsList[1]!, /15:00\s+Standup/)
+    assert.match(meetingsList[1]!, /через 10 мин/)
+    assert.equal(meetingsList[2], '--- Завтра ---')
+    assert.match(meetingsList[3]!, /10:00\s+Дизайн ревью/)
 
-    // Tap Standup (index 0) -> full-screen meeting-brief first
+    // Tap Standup (index 1, after "--- Сегодня ---") -> full-screen meeting-brief first
     h.emitEvent({
-      listEvent: { currentSelectItemIndex: 0, eventType: OsEventTypeList.CLICK_EVENT },
+      listEvent: { currentSelectItemIndex: 1, eventType: OsEventTypeList.CLICK_EVENT },
     })
     await flush()
     const brief = h.lastRender()
@@ -850,13 +852,13 @@ test('E2E Flow 3: Menu -> New Voice Note -> Match Meeting & Reminder -> Save -> 
   }
 })
 
-test('E2E Flow 4 & 5 & 6: Conflict Create Meeting (3s undo), Digest Pagination, and SSE Promise Reminder Overlay', async () => {
+test('E2E Flow 4 & 5 & 6: Conflict Create Meeting (3s undo), Digest Scroll, and SSE Promise Reminder Overlay', async () => {
   const h = createTestHarness()
   try {
     await startGlassesApp(h.bridge)
     await flush()
 
-    // Flow 5: Digest list -> post -> swipe next/prev -> 2x tap back to home
+    // Flow 5: Digest list -> scrollable post -> 2x tap back to home
     h.emitEvent({
       listEvent: { currentSelectItemIndex: 2, eventType: OsEventTypeList.CLICK_EVENT },
     })
@@ -869,12 +871,17 @@ test('E2E Flow 4 & 5 & 6: Conflict Create Meeting (3s undo), Digest Pagination, 
       listEvent: { currentSelectItemIndex: 0, eventType: OsEventTypeList.CLICK_EVENT },
     })
     await flush()
-    assert.match(h.lastRender().textObject?.[0]?.content ?? '', /1\/2/)
+    const digPost = h.lastRender()
+    assert.equal(digPost.containerTotalNum, 3)
+    assert.equal(digPost.textObject?.[0]?.content, 'Крипто Daily · 14:20')
+    assert.equal(digPost.textObject?.[2]?.isEventCapture, 1)
+    assert.match(digPost.textObject?.[2]?.content ?? '', /Первый абзац.*Второй абзац/)
 
-    // Swipe down -> page 2/2
+    // Native scroll on TextContainerProperty (no manual pagination upgrade)
+    const upgradesBefore = h.upgrades.length
     h.emitEvent({ textEvent: { eventType: OsEventTypeList.SCROLL_BOTTOM_EVENT } })
     await flush()
-    assert.ok(h.upgrades.some((u) => (u.content ?? '').includes('2/2')))
+    assert.equal(h.upgrades.length, upgradesBefore)
 
     // 2x tap -> digest-list -> 2x tap -> home
     h.emitEvent({ sysEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } })

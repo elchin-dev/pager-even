@@ -19,6 +19,10 @@ export type UserEvent =
       type: 'reminder'
       reminder: GlassesReminderEvent
     }
+  | {
+      type: 'sync'
+      scope?: 'calendar' | 'notes' | 'digest' | 'all'
+    }
 
 type Listener = (event: UserEvent) => void
 

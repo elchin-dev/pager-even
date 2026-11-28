@@ -24,9 +24,10 @@ import {
 } from '../lib/meetings-service.js'
 import { findRelevantNotes } from '../lib/notes-service.js'
 import { evaluateProposedMeeting } from '../lib/schedule-conflict.js'
+import { invalidateHomeCalendarCache } from '../routes/home.js'
 import { getUserSettings } from '../routes/settings.js'
 import { transcodeMediaToWav16k, type TranscodeMediaToWavFn } from '../voice/transcode.js'
-import { registerBotManagement } from './management.js'
+import { buildCalendarView, buildStartView, registerBotManagement } from './management.js'
 
 const MAX_INCOMING_MEDIA_BYTES = 20 * 1024 * 1024
 const MAX_INCOMING_MEDIA_DURATION_SEC = 5 * 60
@@ -39,6 +40,15 @@ export const ALLOWED_WEBHOOK_UPDATES: ReadonlyArray<Exclude<keyof Update, 'updat
   'edited_business_message',
   'my_chat_member',
   'chat_join_request',
+]
+
+export const BOT_COMMANDS = [
+  { command: 'start', description: 'Главное меню и подключение очков' },
+  { command: 'notes', description: 'Заметки и привязка к встречам' },
+  { command: 'google', description: 'Подключить или отключить Google Calendar' },
+  { command: 'channels', description: 'Каналы для дайджеста' },
+  { command: 'settings', description: 'Статус и управление' },
+  { command: 'unpair', description: 'Отвязать очки' },
 ]
 
 const MESSAGE_TTL_MS = 48 * 60 * 60 * 1000
@@ -291,6 +301,9 @@ export function createBot(
         userId: user.id,
         tgUserId: ctx.from.id,
       })
+      const view = buildStartView(db, user.id, botUsername, buildConnectInstructions(botUsername))
+      await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+      return
     }
 
     await ctx.reply(
@@ -321,6 +334,8 @@ export function createBot(
 
     db.delete(googleAccounts).where(eq(googleAccounts.userId, user.id)).run()
     db.delete(aiSettings).where(eq(aiSettings.userId, user.id)).run()
+    invalidateHomeCalendarCache(user.id)
+    publishUserEvent(user.id, { type: 'sync', scope: 'all' })
 
     logger.info('devices_unpaired', {
       updateId: ctx.update.update_id,
@@ -337,6 +352,13 @@ export function createBot(
     if (!from) return
 
     const user = upsertTgUser(db, from)
+    const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, user.id)).get()
+    if (gAcc) {
+      const view = buildCalendarView(db, user.id)
+      await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+      return
+    }
+
     const rawToken = generateLinkToken()
     const now = Date.now()
 

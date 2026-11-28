@@ -65,6 +65,10 @@ export interface HomeResponse {
 const CALENDAR_CACHE_TTL_MS = 30_000
 const calendarCache = new Map<number, { fetchedAt: number; events: CalendarEventItem[] }>()
 
+export function invalidateHomeCalendarCache(userId: number): void {
+  calendarCache.delete(userId)
+}
+
 function formatTimeHHMM(ms: number, tz: string): string {
   try {
     const parts = new Intl.DateTimeFormat('en-GB', {
@@ -251,7 +255,13 @@ export function createHomeRouter(options?: {
     const todayEvents = timedFuture.filter((ev) => getLocalDateKey(ev.startMs, tz) === todayKey)
     const nextTodayEvent = todayEvents.find((ev) => ev.startMs >= now) ?? todayEvents[0] ?? null
 
-    let headerMeeting = uiLang === 'en' ? 'no meetings' : 'встреч нет'
+    let headerMeeting = !googleRow
+      ? uiLang === 'en'
+        ? 'no calendar'
+        : 'нет календаря'
+      : uiLang === 'en'
+        ? 'no meetings'
+        : 'встреч нет'
     if (nextTodayEvent) {
       const shortTitle =
         toOriginalLens(nextTodayEvent.summary, 16) || (uiLang === 'en' ? 'Meeting' : 'Встреча')

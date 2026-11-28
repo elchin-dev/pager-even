@@ -7,7 +7,13 @@ import { notes, promises, users } from '../db/schema.js'
 import type { GoogleCalendarClient } from '../lib/google-calendar.js'
 import { resolveUserTimeZone } from '../lib/google-calendar.js'
 import { logger } from '../lib/logger.js'
-import { analyzeNoteText, formatNoteDto } from '../lib/notes-service.js'
+import {
+  analyzeNoteText,
+  cleanVoiceNoteTranscript,
+  formatNoteDto,
+  pruneEndedMeetingNotes,
+  type NoteDto,
+} from '../lib/notes-service.js'
 import type { AuthEnv } from '../middleware/auth.js'
 
 const MAX_NOTE_VOICE_BYTES = 4 * 1024 * 1024
@@ -73,9 +79,15 @@ export function createNotesRouter(options?: {
     return resolveUserTimeZone(u?.tz)
   }
 
-  router.get('/', (c) => {
+  router.get('/', async (c) => {
     const authUser = c.get('authUser')
     const db = options?.db ?? getDb()
+    await pruneEndedMeetingNotes({
+      db,
+      userId: authUser.id,
+      calendarClient: options?.calendarClient,
+      nowMs: nowFn(),
+    }).catch(() => 0)
     const tz = getTz(db, authUser.id)
     const meetingFilter = c.req.query('meetingEventId')?.trim()
 
@@ -116,10 +128,11 @@ export function createNotesRouter(options?: {
 
     try {
       const { transcript } = await provider.transcribeAudio(wavBuf, 'audio/wav')
-      const cleaned = transcript.trim()
-      if (!cleaned) {
+      const rawTranscript = transcript.trim()
+      if (!rawTranscript) {
         return c.json({ error: 'empty_transcript' }, 422)
       }
+      const cleaned = await cleanVoiceNoteTranscript(rawTranscript, provider)
 
       const analysis = await analyzeNoteText({
         db,
@@ -265,8 +278,9 @@ export function createNotesRouter(options?: {
 
     try {
       const { transcript } = await provider.transcribeAudio(wavBuf, 'audio/wav')
-      const added = transcript.trim()
-      if (!added) return c.json({ error: 'empty_transcript' }, 422)
+      const rawAdded = transcript.trim()
+      if (!rawAdded) return c.json({ error: 'empty_transcript' }, 422)
+      const added = await cleanVoiceNoteTranscript(rawAdded, provider)
 
       const nextText = `${existing.text}\n${added}`.slice(0, 2000)
       const now = nowFn()

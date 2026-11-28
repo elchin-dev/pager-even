@@ -1,4 +1,3 @@
-import { Api } from 'grammy'
 import type { AppDb } from '../db/index.js'
 import { sentReminders } from '../db/schema.js'
 import { hasActiveUserListeners, publishUserEvent, type GlassesReminderEvent } from './events.js'
@@ -23,34 +22,10 @@ export type SendBotReminderFn = (params: {
   buttons?: ReminderButton[]
 }) => Promise<void>
 
-function createDefaultBotReminderSender(): SendBotReminderFn {
-  return async ({ tgUserId, text, buttons }) => {
-    const token = process.env.TELEGRAM_BOT_TOKEN?.trim()
-    if (!token) {
-      throw new Error('TELEGRAM_BOT_TOKEN is not configured')
-    }
-    const api = new Api(token)
-    const replyMarkup =
-      buttons && buttons.length > 0
-        ? {
-            inline_keyboard: [
-              buttons.map((b) => ({
-                text: b.text,
-                callback_data: b.callbackData,
-              })),
-            ],
-          }
-        : undefined
-    await api.sendMessage(tgUserId, text, {
-      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-    })
-  }
-}
-
 /**
  * Shared reminder dispatcher for meetings, note tasks, and chat promises.
  * Guarantees at-most-once delivery per (userId, kind, sourceKey) across server restarts,
- * sends via Telegram bot, and pushes an overlay event to the glasses if the plugin is open.
+ * pushing reminders directly to the glasses over SSE (without spamming Telegram bot).
  */
 export async function dispatchReminderOnce(params: {
   db: AppDb
@@ -76,23 +51,6 @@ export async function dispatchReminderOnce(params: {
     return false
   }
 
-  const sendBot = params.sendBotReminder ?? createDefaultBotReminderSender()
-  let deliveredBot = false
-  try {
-    await sendBot({
-      tgUserId: params.tgUserId,
-      text: params.payload.telegramText,
-      buttons: params.payload.buttons,
-    })
-    deliveredBot = true
-  } catch (err) {
-    logger.warn('reminder_bot_send_failed', {
-      userId: params.userId,
-      kind: params.payload.kind,
-      errorName: err instanceof Error ? err.name : 'unknown',
-    })
-  }
-
   const deliveredGlasses = hasActiveUserListeners(params.userId)
   if (deliveredGlasses) {
     publishUserEvent(params.userId, {
@@ -104,7 +62,7 @@ export async function dispatchReminderOnce(params: {
   logger.info('reminder_dispatched', {
     userId: params.userId,
     kind: params.payload.kind,
-    deliveredBot,
+    deliveredBot: false,
     deliveredGlasses,
   })
 

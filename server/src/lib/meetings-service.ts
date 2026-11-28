@@ -23,7 +23,7 @@ import type { SendTelegramMessageFn } from '../routes/msg.js'
 
 const DEFAULT_REMINDER_MINUTES = 10
 const BRIEF_SCHEMA = z.object({
-  summary: z.string().min(1).max(320),
+  summary: z.string().min(1).max(700),
 })
 
 export interface MatchedAttendeeChat {
@@ -193,7 +193,7 @@ export async function generateMeetingBriefSummary(params: {
     .from(notes)
     .where(and(eq(notes.userId, params.userId), eq(notes.meetingEventId, params.event.id)))
     .orderBy(desc(notes.updatedAt), desc(notes.id))
-    .limit(5)
+    .limit(8)
     .all()
   const attachedIds = new Set(attachedNotes.map((n) => n.id))
   const matchedUnlinkedNotes = findRelevantNotes(
@@ -203,8 +203,8 @@ export async function generateMeetingBriefSummary(params: {
     3,
   ).filter((n) => !attachedIds.has(n.id))
   const noteSnippets = [...attachedNotes, ...matchedUnlinkedNotes]
-    .slice(0, 5)
-    .map((n) => n.text.slice(0, 160))
+    .slice(0, 8)
+    .map((n) => n.text.slice(0, 220))
     .filter(Boolean)
 
   const chatSnippets: string[] = []
@@ -240,12 +240,15 @@ export async function generateMeetingBriefSummary(params: {
   }
 
   const fallbackParts: string[] = []
-  if (eventDescription) fallbackParts.push(toOriginalLens(eventDescription, 140))
-  if (noteSnippets[0]) fallbackParts.push(`Заметка: ${toOriginalLens(noteSnippets[0], 140)}`)
-  if (fallbackParts.length === 0 && chatSnippets.length > 0) {
-    fallbackParts.push(toOriginalLens(chatSnippets[chatSnippets.length - 1] ?? '', 140))
+  if (eventDescription) fallbackParts.push(toOriginalLens(eventDescription, 280))
+  if (noteSnippets.length > 0) {
+    const notesBlock = noteSnippets.map((n) => `- ${toOriginalLens(n, 120)}`).join('\n')
+    fallbackParts.push(`Заметки:\n${notesBlock}`)
   }
-  const fallbackText = toOriginalLens(fallbackParts.filter(Boolean).join('\n'), 280)
+  if (fallbackParts.length === 0 && chatSnippets.length > 0) {
+    fallbackParts.push(toOriginalLens(chatSnippets[chatSnippets.length - 1] ?? '', 180))
+  }
+  const fallbackText = toOriginalLens(fallbackParts.filter(Boolean).join('\n'), 650)
 
   const provider =
     params.provider !== undefined
@@ -258,26 +261,36 @@ export async function generateMeetingBriefSummary(params: {
 
   try {
     const res = await provider.completeJson({
-      system: `You create a concise, clean meeting brief for smart glasses (<= 280 chars total) in natural Russian (keep original names/terms).
-Combine the event description, user's voice/text notes, and recent Telegram chat context with attendees (if provided).
-Rules for user notes:
-1. Fix ONLY obvious speech-to-text typos, grammar mistakes, and filler words.
-2. NEVER change, guess, or substitute numbers, versions, editions, or dates (e.g. keep "8" as "8", never replace with "6"), and NEVER add facts from general knowledge that are not in the event, notes, or chat.
-3. Include the CONCRETE facts, topics, numbers, and action items from the notes directly in the brief.
+      system: `You create a concise, clean meeting brief for smart glasses (<= 650 chars total) in natural Russian (keep original names/terms/links).
+Combine the existing event description, ALL user voice/text notes, and recent Telegram chat context with attendees (if provided).
+Rules:
+1. ALWAYS preserve existing event description details and ALL URLs/links (e.g. Meet, Zoom, docs links) — NEVER replace or discard the existing description when adding notes; merge and format them clearly together.
+2. Include ALL concrete facts, topics, numbers, and action items from EVERY user note (when multiple notes exist, list every point concisely — do not drop any note).
+3. Fix ONLY obvious speech-to-text typos, grammar mistakes, and filler words. NEVER change, guess, or substitute numbers, versions, editions, or dates (e.g. keep "8" as "8", never replace with "6"), and NEVER add outside facts.
 4. STRICTLY FORBIDDEN to write vague meta-phrases like "важно учесть детали из голосовой заметки", "см. заметку", or "есть заметка".
 Output ONLY raw JSON: {"summary": string}. No markdown, no quotes around the summary.`,
       user: [
         `Event title: ${params.event.summary}`,
-        eventDescription ? `Description: ${eventDescription.slice(0, 500)}` : '',
-        noteSnippets.length > 0 ? `User notes (fix STT errors & include concrete points):\n${noteSnippets.join('\n')}` : '',
+        eventDescription ? `Existing description (preserve links & key details):\n${eventDescription.slice(0, 800)}` : '',
+        noteSnippets.length > 0
+          ? `User notes (${noteSnippets.length} total — include every point):\n${noteSnippets.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
+          : '',
         chatSnippets.length > 0 ? `Recent Telegram messages:\n${chatSnippets.join('\n')}` : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
       schema: BRIEF_SCHEMA,
-      maxTokens: 200,
+      maxTokens: 360,
     })
-    return toOriginalLens(res.summary, 280) || fallbackText || 'Без описания'
+    let merged = res.summary.trim()
+    const eventUrls = eventDescription.match(/https?:\/\/[^\s<>()[\]"']+/gi) ?? []
+    for (const rawUrl of eventUrls) {
+      const cleanUrl = rawUrl.replace(/[.,;:!?)]+$/, '')
+      if (cleanUrl && !merged.includes(cleanUrl)) {
+        merged = `${merged}\n${cleanUrl}`
+      }
+    }
+    return toOriginalLens(merged, 650) || fallbackText || 'Без описания'
   } catch {
     return fallbackText || 'Без описания'
   }
@@ -550,9 +563,21 @@ export function startMeetingReminderScheduler(options: {
       db: options.db,
       calendarClient: options.calendarClient,
     })
-    void import('./notes-service.js').then(({ runTaskAndPromiseReminderTick }) =>
-      runTaskAndPromiseReminderTick({ db: options.db }),
-    )
+    void import('./notes-service.js').then(async ({ runTaskAndPromiseReminderTick, pruneEndedMeetingNotes }) => {
+      await runTaskAndPromiseReminderTick({ db: options.db })
+      const userIdsWithMeetingNotes = options.db
+        .selectDistinct({ userId: notes.userId })
+        .from(notes)
+        .where(isNotNull(notes.meetingEventId))
+        .all()
+      for (const row of userIdsWithMeetingNotes) {
+        await pruneEndedMeetingNotes({
+          db: options.db,
+          userId: row.userId,
+          calendarClient: options.calendarClient,
+        })
+      }
+    })
     void runChannelsDigestTick({ db: options.db })
   }, intervalMs)
   timer.unref?.()

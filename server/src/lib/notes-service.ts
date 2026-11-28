@@ -1,8 +1,10 @@
-import { and, desc, eq, isNull, lte } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNotNull, isNull, lte } from 'drizzle-orm'
 import { z } from 'zod'
 import { getProviderForUser, type LlmProvider } from '../ai/provider.js'
 import type { AppDb } from '../db/index.js'
-import { notes, promises, users } from '../db/schema.js'
+import { googleAccounts, notes, promises, users } from '../db/schema.js'
+import { decryptSecret } from './crypto.js'
+import { publishUserEvent } from './events.js'
 import type { CalendarEventItem, GoogleCalendarClient } from './google-calendar.js'
 import { createDefaultGoogleCalendarClient, resolveUserTimeZone } from './google-calendar.js'
 import { logger } from './logger.js'
@@ -144,6 +146,34 @@ export function matchNoteToCalendarMeeting(
 const NOTE_MEETING_MATCH_SCHEMA = z.object({
   matchedIndex: z.number().int().min(0).max(20).nullable(),
 })
+
+const CLEAN_VOICE_NOTE_SCHEMA = z.object({
+  text: z.string().min(1).max(1800),
+})
+
+export async function cleanVoiceNoteTranscript(
+  rawText: string,
+  provider?: LlmProvider | null,
+): Promise<string> {
+  const trimmed = rawText.trim()
+  if (!trimmed || !provider) return trimmed
+  try {
+    const res = await provider.completeJson({
+      system: `Clean and polish this voice-to-text note into a clear, concise, well-structured note in the same language.
+Rules:
+1. Remove filler words, hesitations, repetitions, and meta-commands like "запиши заметку", "добавь в заметку".
+2. Fix obvious speech-to-text typos and punctuation so it reads cleanly.
+3. Preserve ALL concrete facts, numbers, versions, dates, times, names, and links verbatim — NEVER invent or alter numbers/facts.
+Output ONLY raw JSON: {"text": string}. No markdown, no quotes.`,
+      user: trimmed.slice(0, 1800),
+      schema: CLEAN_VOICE_NOTE_SCHEMA,
+      maxTokens: 350,
+    })
+    return res.text.trim() || trimmed
+  } catch {
+    return trimmed
+  }
+}
 
 export async function analyzeNoteText(params: {
   db: AppDb
@@ -408,4 +438,68 @@ export async function runTaskAndPromiseReminderTick(options: {
   }
 
   return count
+}
+
+/**
+ * Removes notes attached to calendar meetings that have already ended (endMs <= now).
+ */
+export async function pruneEndedMeetingNotes(params: {
+  db: AppDb
+  userId: number
+  calendarClient?: GoogleCalendarClient
+  nowMs?: number
+}): Promise<number> {
+  const now = params.nowMs ?? Date.now()
+  const linkedNotes = params.db
+    .select({ id: notes.id, meetingEventId: notes.meetingEventId })
+    .from(notes)
+    .where(and(eq(notes.userId, params.userId), isNotNull(notes.meetingEventId)))
+    .all()
+
+  if (linkedNotes.length === 0) return 0
+
+  const gAcc = params.db
+    .select({ refreshTokenEnc: googleAccounts.refreshTokenEnc })
+    .from(googleAccounts)
+    .where(eq(googleAccounts.userId, params.userId))
+    .get()
+  if (!gAcc) return 0
+
+  const cal = params.calendarClient ?? createDefaultGoogleCalendarClient()
+  if (!cal.listUpcomingEvents) return 0
+
+  let events: CalendarEventItem[] = []
+  try {
+    const refreshToken = decryptSecret(gAcc.refreshTokenEnc)
+    events = await cal.listUpcomingEvents({
+      refreshToken,
+      timeMinIso: new Date(now - 7 * 24 * 3600_000).toISOString(),
+      timeMaxIso: new Date(now + 1000).toISOString(),
+      maxResults: 50,
+    })
+  } catch {
+    return 0
+  }
+
+  const endedIds = new Set(events.filter((e) => e.endMs <= now).map((e) => e.id))
+  if (endedIds.size === 0) return 0
+
+  const noteIdsToDelete = linkedNotes
+    .filter((n) => n.meetingEventId !== null && endedIds.has(n.meetingEventId))
+    .map((n) => n.id)
+  if (noteIdsToDelete.length === 0) return 0
+
+  const delRes = params.db
+    .delete(notes)
+    .where(and(eq(notes.userId, params.userId), inArray(notes.id, noteIdsToDelete)))
+    .run()
+
+  if (delRes.changes > 0) {
+    logger.info('ended_meeting_notes_pruned', {
+      userId: params.userId,
+      deletedCount: delRes.changes,
+    })
+    publishUserEvent(params.userId, { type: 'sync', scope: 'notes' })
+  }
+  return delRes.changes
 }

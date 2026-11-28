@@ -635,6 +635,7 @@ export function subscribeInboxStream(
   bridge: EvenAppBridge,
   handlers: {
     onInbox: (event?: InboxStreamEvent) => void
+    onSync?: (event?: { scope?: string }) => void
     onReminder?: (reminder: GlassesReminderEvent) => void
     onUnauthorized: () => void
   },
@@ -717,6 +718,8 @@ export function subscribeInboxStream(
             hasConnectedOnce = true
           } else if (eventName === 'inbox') {
             handlers.onInbox(eventData)
+          } else if (eventName === 'sync') {
+            handlers.onSync?.(eventData as { scope?: string } | undefined)
           } else if (eventName === 'reminder' && eventData && handlers.onReminder) {
             handlers.onReminder(eventData as unknown as GlassesReminderEvent)
           }

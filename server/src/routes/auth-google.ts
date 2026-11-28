@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto'
 import { and, eq, gt, isNull } from 'drizzle-orm'
+import { Api } from 'grammy'
 import { Hono } from 'hono'
 import { getDb, type AppDb } from '../db/index.js'
 import { googleAccounts, linkTokens, users } from '../db/schema.js'
 import { encryptSecret, sha256Hex } from '../lib/crypto.js'
+import { publishUserEvent } from '../lib/events.js'
 import {
   buildGoogleAuthUrl,
   exchangeCodeForTokens,
@@ -11,6 +13,7 @@ import {
   fetchPrimaryCalendarTimeZone,
 } from '../lib/google-calendar.js'
 import { logger } from '../lib/logger.js'
+import { invalidateHomeCalendarCache } from './home.js'
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000
 
@@ -22,6 +25,7 @@ export interface GoogleAuthRouterOptions {
   exchangeCode?: typeof exchangeCodeForTokens
   fetchEmail?: typeof fetchGoogleUserEmail
   fetchTimeZone?: typeof fetchPrimaryCalendarTimeZone
+  notifyTelegramConnected?: (tgUserId: number, email: string | null) => Promise<void>
 }
 
 function resolvePublicBaseUrl(explicit?: string): string {
@@ -250,6 +254,35 @@ export function createGoogleAuthRouter(options?: GoogleAuthRouterOptions): Hono 
         },
       })
       .run()
+
+    invalidateHomeCalendarCache(stateEntry.userId)
+    publishUserEvent(stateEntry.userId, { type: 'sync', scope: 'calendar' })
+
+    const connectedUser = db
+      .select({ tgUserId: users.tgUserId })
+      .from(users)
+      .where(eq(users.id, stateEntry.userId))
+      .get()
+    if (connectedUser) {
+      const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim()
+      if (options?.notifyTelegramConnected) {
+        await options.notifyTelegramConnected(connectedUser.tgUserId, email ?? null).catch(() => {})
+      } else if (botToken) {
+        const msgText = `Google Calendar успешно подключён ✓${email ? ` (${email})` : ''}`
+        await new Api(botToken)
+          .sendMessage(connectedUser.tgUserId, msgText, {
+            reply_markup: {
+              inline_keyboard: [
+                [
+                  { text: 'Календарь', callback_data: 'menu:calendar' },
+                  { text: 'Главное меню', callback_data: 'menu:home' },
+                ],
+              ],
+            },
+          })
+          .catch(() => {})
+      }
+    }
 
     logger.info('google_oauth_connected', {
       userId: stateEntry.userId,

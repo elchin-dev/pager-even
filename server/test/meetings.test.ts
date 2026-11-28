@@ -198,7 +198,7 @@ test('meetings list, brief with attendee matching, late notice, +30m reschedule,
     assert.equal(rescheduledCalls[0]?.startIso, '2026-11-26T10:30:00.000Z')
     assert.equal(rescheduledCalls[0]?.endIso, '2026-11-26T11:00:00.000Z')
 
-    // 5) Reminders tick: fires once per event, respects event reminderMinutes, sends bot + SSE overlay, deduplicates on second tick
+    // 5) Reminders tick: fires once per event, respects event reminderMinutes, sends SSE overlay to glasses ONLY (no bot spam), deduplicates on second tick
     const botSent: Array<{ tgUserId: number; text: string; buttons?: unknown[] }> = []
     const sseEvents: UserEvent[] = []
     const unsub = subscribeUserEvents(1, (ev) => sseEvents.push(ev))
@@ -213,9 +213,7 @@ test('meetings list, brief with attendee matching, late notice, +30m reschedule,
       },
     })
     assert.equal(sentFirst, 1)
-    assert.equal(botSent.length, 1)
-    assert.match(botSent[0]!.text, /Через 10 мин: Standup · 15:00-15:30 · Азиз, Дильноза/)
-    assert.equal(botSent[0]!.buttons?.length, 2)
+    assert.equal(botSent.length, 0)
     assert.equal(sseEvents.length, 1)
     assert.equal(sseEvents[0]?.type, 'reminder')
 

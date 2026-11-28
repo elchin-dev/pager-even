@@ -154,7 +154,6 @@ const SEND_UNDO_SECONDS = 1
 const CALENDAR_UNDO_SECONDS = 3
 
 const MENU_REFRESH_ID = 1
-const MENU_HOME_ID = 2
 const MENU_NEW_NOTE_ID = 3
 const MENU_MY_NOTES_ID = 4
 const MENU_LANGUAGE_ID = 5
@@ -224,7 +223,6 @@ function buildMenuObject(includeVoiceReply = false, includeVoiceToggle = false):
   menuItems.push(
     new MenuItemProperty({ itemName: t('Новая заметка', 'New note'), itemID: MENU_NEW_NOTE_ID }),
     new MenuItemProperty({ itemName: t('Мои заметки', 'My notes'), itemID: MENU_MY_NOTES_ID }),
-    new MenuItemProperty({ itemName: t('Главная', 'Home'), itemID: MENU_HOME_ID }),
     new MenuItemProperty({ itemName: t('Обновить', 'Refresh'), itemID: MENU_REFRESH_ID }),
     new MenuItemProperty({
       itemName: uiLang === 'ru' ? 'Language: EN' : 'Язык: RU',
@@ -292,7 +290,7 @@ function formatSplitListLine(left: string, right: string): string {
   const maxLeftBytes = Math.max(8, 63 - rightBytes - 2)
   const leftClean = clampUtf8(left, maxLeftBytes)
   const leftBytes = utf8Encoder.encode(leftClean).length
-  const targetUnits = 62
+  const targetUnits = 96
   const desiredSpaces = Math.max(
     2,
     Math.round(targetUnits - visualWidthUnits(leftClean) - visualWidthUnits(rightClean)),
@@ -303,12 +301,12 @@ function formatSplitListLine(left: string, right: string): string {
 }
 
 function formatSplitHeaderLine(left: string, right: string): string {
-  const targetUnits = 64
+  const targetUnits = 98
   const desiredSpaces = Math.max(
     2,
     Math.round(targetUnits - visualWidthUnits(left) - visualWidthUnits(right)),
   )
-  return `${left}${' '.repeat(Math.min(desiredSpaces, 36))}${right}`
+  return `${left}${' '.repeat(Math.min(desiredSpaces, 80))}${right}`
 }
 
 function getHomeActions(home: HomeResponse): Array<{ action: HomeAction; label: string }> {
@@ -319,9 +317,11 @@ function getHomeActions(home: HomeResponse): Array<{ action: HomeAction; label: 
         : `${home.messages.total}`
       : t('нет', 'none')
   const meetRight =
-    home.meetings.todayCount > 0
-      ? `${home.meetings.todayCount} ${t('сегодня', 'today')}`
-      : t('нет', 'none')
+    !home.meetings.connected
+      ? t('не подключён', 'not linked')
+      : home.meetings.todayCount > 0
+        ? `${home.meetings.todayCount} ${t('сегодня', 'today')}`
+        : t('нет', 'none')
 
   const items: Array<{ action: HomeAction; label: string }> = [
     { action: 'messages', label: formatSplitListLine(t('Сообщения', 'Messages'), msgRight) },
@@ -396,7 +396,11 @@ function buildHomePayload(
   const hasNewMessages = home.messages.total > 0
   const summaryText = hasNewMessages
     ? home.messages.senders.map((s) => `${s.name} ${s.count}`).join(' · ')
-    : `${t('Всё тихо', 'All quiet')}\n${home.nextMeetingLine ?? t('встреч нет', 'no meetings')}`
+    : `${t('Всё тихо', 'All quiet')}\n${
+        home.meetings.connected
+          ? (home.nextMeetingLine ?? t('встреч нет', 'no meetings'))
+          : t('Календарь не подключён', 'Calendar not linked')
+      }`
 
   const summary = new TextContainerProperty({
     xPosition: 0,
@@ -438,6 +442,41 @@ function buildHomePayload(
     listObject: [list],
     menuObject: buildMenuObject(false),
   }
+}
+
+interface MeetingDisplayRow {
+  label: string
+  event: MeetingListItem | null
+}
+
+function getMeetingDisplayRows(data: MeetingsListResponse): MeetingDisplayRow[] {
+  const todayItems = data.items.filter((ev) => !ev.isTomorrow)
+  const tomorrowItems = data.items.filter((ev) => ev.isTomorrow)
+  const rows: MeetingDisplayRow[] = []
+
+  if (todayItems.length > 0) {
+    rows.push({ label: t('--- Сегодня ---', '--- Today ---'), event: null })
+    for (const ev of todayItems) {
+      const left = `${ev.startTime}  ${ev.title}`
+      const label =
+        ev.minutesUntil !== null && ev.minutesUntil < 60
+          ? formatSplitListLine(left, t(`через ${ev.minutesUntil} мин`, `in ${ev.minutesUntil} min`))
+          : clampUtf8(left, 63)
+      rows.push({ label, event: ev })
+    }
+  }
+
+  if (tomorrowItems.length > 0) {
+    rows.push({ label: t('--- Завтра ---', '--- Tomorrow ---'), event: null })
+    for (const ev of tomorrowItems) {
+      rows.push({
+        label: clampUtf8(`${ev.startTime}  ${ev.title}`, 63),
+        event: ev,
+      })
+    }
+  }
+
+  return rows
 }
 
 function buildMeetingsPayload(
@@ -508,8 +547,8 @@ function buildMeetingsPayload(
     }
   }
 
-  const items = data.items
-  if (items.length === 0) {
+  const rows = getMeetingDisplayRows(data)
+  if (rows.length === 0) {
     const empty = new TextContainerProperty({
       xPosition: 0,
       yPosition: 46,
@@ -545,19 +584,10 @@ function buildMeetingsPayload(
     containerName: MEETINGS_LIST_NAME,
     isEventCapture: 1,
     itemContainer: new ListItemContainerProperty({
-      itemCount: items.length,
+      itemCount: rows.length,
       itemWidth: 560,
       isItemSelectBorderEn: 1,
-      itemName: items.map((ev) => {
-        const left = `${ev.startTime}  ${ev.title}`
-        if (ev.isTomorrow) {
-          return formatSplitListLine(left, t('завтра', 'tomorrow'))
-        }
-        if (ev.minutesUntil !== null && ev.minutesUntil < 60) {
-          return formatSplitListLine(left, t(`через ${ev.minutesUntil} мин`, `in ${ev.minutesUntil} min`))
-        }
-        return clampUtf8(left, 63)
-      }),
+      itemName: rows.map((r) => r.label),
     }),
   })
 
@@ -613,7 +643,7 @@ function buildMeetingBriefPayload(brief: MeetingBrief): {
     paddingLength: 4,
     containerID: MEETING_BRIEF_BODY_ID,
     containerName: MEETING_BRIEF_BODY_NAME,
-    content: `${brief.startTime}-${brief.endTime}${timeSuffix}\n\n${brief.summary}`,
+    content: clampUtf8(`${brief.startTime}-${brief.endTime}${timeSuffix}\n\n${brief.summary}`, 950),
     isEventCapture: 1,
   })
   return {
@@ -1423,9 +1453,6 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
 
   let digestItems: DigestListItem[] = []
   let digestSelectedIndex = 0
-  let activeDigestPost: DigestPostDetail | null = null
-  let digestPages: string[] = []
-  let digestPageIndex = 0
 
   function stopPolling(): void {
     activePairRunId += 1
@@ -1613,6 +1640,7 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         headerMeeting: data.headerMeeting,
         nextMeetingLine: data.nextMeetingLine,
         messages: data.messages,
+        meetingsConnected: data.meetings.connected,
         meetingsToday: data.meetings.todayCount,
         digest: data.digest,
       })
@@ -2090,12 +2118,30 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     screen = 'note-bind-meeting'
     bindMeetingIndex = 0
     let items: MeetingListItem[] = meetingsData?.items ?? []
+    let calendarConnected = meetingsData?.connected ?? true
     try {
       const fetched = await fetchMeetings(bridge)
       meetingsData = fetched
       items = fetched.items
+      calendarConnected = fetched.connected
     } catch {
       // ignore
+    }
+    if (!calendarConnected) {
+      bindMeetingChoices = []
+      await bridge.rebuildPageContainer(
+        new RebuildPageContainer(
+          buildGenericListPagePayload({
+            headerText: t('Привязать к встрече', 'Link to meeting'),
+            items: [],
+            emptyText: t(
+              'Календарь не подключён\nОтправьте /google боту\n\n2x тап — Назад',
+              'Calendar not linked\nSend /google to the bot\n\n2x tap — Back',
+            ),
+          }),
+        ),
+      )
+      return
     }
     bindMeetingChoices = items.slice(0, 5).map((ev) => ({
       eventId: ev.id,
@@ -2373,8 +2419,8 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     }
   }
 
-  function formatDigestPostHeader(post: DigestPostDetail, idx: number, total: number): string {
-    return clampUtf8(`${post.channel} · ${post.time} · ${idx + 1}/${total}`, 63)
+  function formatDigestPostHeader(post: DigestPostDetail): string {
+    return clampUtf8(`${post.channel} · ${post.time}`, 63)
   }
 
   async function openDigestPostScreen(id: number): Promise<void> {
@@ -2383,13 +2429,10 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     try {
       const post = await fetchDigestPost(bridge, id)
       if (disposed) return
-      activeDigestPost = post
-      digestPages = paginateLensText(post.text, 180)
-      digestPageIndex = 0
       screen = 'digest-post'
       await bridge.rebuildPageContainer(
         new RebuildPageContainer({
-          containerTotalNum: 2,
+          containerTotalNum: 3,
           textObject: [
             new TextContainerProperty({
               xPosition: 0,
@@ -2401,20 +2444,21 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
               paddingLength: 4,
               containerID: TRANSCRIPT_HEADER_ID,
               containerName: TRANSCRIPT_HEADER_NAME,
-              content: formatDigestPostHeader(post, 0, digestPages.length),
+              content: formatDigestPostHeader(post),
               isEventCapture: 0,
             }),
+            buildDividerContainer(44),
             new TextContainerProperty({
               xPosition: 0,
-              yPosition: 46,
+              yPosition: 50,
               width: 576,
-              height: 242,
+              height: 238,
               borderWidth: 0,
               borderColor: 5,
               paddingLength: 4,
               containerID: TRANSCRIPT_BODY_ID,
               containerName: TRANSCRIPT_BODY_NAME,
-              content: digestPages[0] ?? '',
+              content: clampUtf8(post.text || post.gist || ' ', 950),
               isEventCapture: 1,
             }),
           ],
@@ -2426,27 +2470,6 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     } finally {
       isActionInFlight = false
     }
-  }
-
-  async function stepDigestPage(delta: -1 | 1): Promise<void> {
-    if (disposed || !activeDigestPost || screen !== 'digest-post') return
-    const nextIdx = digestPageIndex + delta
-    if (nextIdx < 0 || nextIdx >= digestPages.length) return
-    digestPageIndex = nextIdx
-    await bridge.textContainerUpgrade(
-      new TextContainerUpgrade({
-        containerID: TRANSCRIPT_HEADER_ID,
-        containerName: TRANSCRIPT_HEADER_NAME,
-        content: formatDigestPostHeader(activeDigestPost, digestPageIndex, digestPages.length),
-      }),
-    )
-    await bridge.textContainerUpgrade(
-      new TextContainerUpgrade({
-        containerID: TRANSCRIPT_BODY_ID,
-        containerName: TRANSCRIPT_BODY_NAME,
-        content: digestPages[digestPageIndex] ?? '',
-      }),
-    )
   }
 
   function startSseSubscription(): void {
@@ -2467,6 +2490,32 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
           (!evt?.chatId || evt.chatId === activeCard.chatId)
         ) {
           void refreshActiveCardInPlace(evt?.messageId)
+        }
+      },
+      onSync: (syncEvt) => {
+        const scope = syncEvt?.scope ?? 'all'
+        if (screen === 'home' || screen === 'home-error') {
+          lastHomeSignature = ''
+          scheduleHomeRefresh(true)
+          return
+        }
+        if (
+          (scope === 'all' || scope === 'calendar') &&
+          (screen === 'meetings' || screen === 'meeting-brief' || screen === 'meeting-card')
+        ) {
+          void openMeetingsFromHome()
+          return
+        }
+        if ((scope === 'all' || scope === 'calendar') && screen === 'note-bind-meeting' && activeNote) {
+          void openNoteBindMeetingMenu()
+          return
+        }
+        if ((scope === 'all' || scope === 'notes') && screen === 'notes-list') {
+          void openNotesList(notesFilterMeetingId)
+          return
+        }
+        if ((scope === 'all' || scope === 'digest') && screen === 'digest-list') {
+          void openDigestListScreen()
         }
       },
       onReminder: (reminder) => {
@@ -3489,8 +3538,6 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         void startVoiceRecording('menu', 'new-note')
       } else if (itemId === MENU_MY_NOTES_ID) {
         void openNotesList()
-      } else if (itemId === MENU_HOME_ID) {
-        void returnToHome()
       } else if (itemId === MENU_REFRESH_ID) {
         if (screen === 'home' || screen === 'home-error') {
           scheduleHomeRefresh(true)
@@ -3512,25 +3559,6 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         }
       }
       return
-    }
-
-    if (screen === 'digest-post') {
-      if (
-        textType === OsEventTypeList.SCROLL_BOTTOM_EVENT ||
-        sysType === OsEventTypeList.SCROLL_BOTTOM_EVENT ||
-        listType === OsEventTypeList.SCROLL_BOTTOM_EVENT
-      ) {
-        void stepDigestPage(1)
-        return
-      }
-      if (
-        textType === OsEventTypeList.SCROLL_TOP_EVENT ||
-        sysType === OsEventTypeList.SCROLL_TOP_EVENT ||
-        listType === OsEventTypeList.SCROLL_TOP_EVENT
-      ) {
-        void stepDigestPage(-1)
-        return
-      }
     }
 
     if (screen === 'transcript-pages') {
@@ -3818,9 +3846,9 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
 
       if (screen === 'meetings' && meetingsData && meetingsData.items.length > 0) {
         const idx = event.listEvent?.currentSelectItemIndex ?? meetingSelectedIndex
-        const ev = meetingsData.items[idx]
-        if (ev) {
-          void openMeetingBriefById(ev.id)
+        const row = getMeetingDisplayRows(meetingsData)[idx]
+        if (row?.event) {
+          void openMeetingBriefById(row.event.id)
         }
         return
       }

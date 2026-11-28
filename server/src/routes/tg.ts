@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import type { Bot } from 'grammy'
 import type { Update } from 'grammy/types'
 import { z } from 'zod'
-import { createBot } from '../bot/index.js'
+import { BOT_COMMANDS, createBot } from '../bot/index.js'
 import type { AppDb } from '../db/index.js'
 import { logger } from '../lib/logger.js'
 
@@ -44,10 +44,18 @@ export function createTgRouter(options?: TgRouterOptions): Hono {
   async function ensureInitialized(bot: Bot): Promise<void> {
     if (bot.isInited()) return
     if (!initPromise) {
-      initPromise = bot.init().catch((err) => {
-        initPromise = null
-        throw err
-      })
+      initPromise = bot
+        .init()
+        .then(async () => {
+          if (!options?.bot) {
+            await bot.api.setMyCommands(BOT_COMMANDS).catch(() => {})
+            await bot.api.setChatMenuButton({ menu_button: { type: 'commands' } }).catch(() => {})
+          }
+        })
+        .catch((err) => {
+          initPromise = null
+          throw err
+        })
     }
     await initPromise
   }

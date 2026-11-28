@@ -19,10 +19,12 @@ export function createStreamRouter(): Hono<AuthEnv> {
         const data =
           event.type === 'reminder'
             ? JSON.stringify(event.reminder)
-            : JSON.stringify({
-                messageId: event.messageId,
-                chatId: event.chatId,
-              })
+            : event.type === 'sync'
+              ? JSON.stringify({ scope: event.scope ?? 'all' })
+              : JSON.stringify({
+                  messageId: event.messageId,
+                  chatId: event.chatId,
+                })
         void stream.writeSSE({
           event: event.type,
           data,

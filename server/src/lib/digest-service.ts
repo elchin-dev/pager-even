@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import { getProviderForUser, type LlmProvider } from '../ai/provider.js'
 import { getDb, type AppDb } from '../db/index.js'
-import { channels, digestPosts, users } from '../db/schema.js'
+import { channels, digestPosts, userSettings, users } from '../db/schema.js'
 import { resolveUserTimeZone } from './google-calendar.js'
 import { logger } from './logger.js'
 import { formatTimeHHMM } from './meetings-service.js'
@@ -18,6 +18,7 @@ export interface ScrapedChannelPost {
   postId: number
   text: string
   publishedAt: number
+  links?: string[]
 }
 
 export interface ScrapedChannelPage {
@@ -97,6 +98,8 @@ export function parseTelegramPublicChannelHtml(html: string, fallbackUsername: s
     const rawText = textMatch?.[1] ? decodeHtmlEntities(textMatch[1]) : ''
     if (!rawText) continue
 
+    const links = extractExternalUrlsFromPost(textMatch?.[1] ?? '', rawText)
+
     const timeMatch = block.match(/<time[^>]*datetime="([^"]+)"/i)
     const parsedTime = timeMatch?.[1] ? Date.parse(timeMatch[1]) : NaN
     const publishedAt = Number.isNaN(parsedTime) ? Date.now() : parsedTime
@@ -105,6 +108,7 @@ export function parseTelegramPublicChannelHtml(html: string, fallbackUsername: s
       postId,
       text: rawText.slice(0, 3500),
       publishedAt,
+      ...(links.length > 0 ? { links } : {}),
     })
   }
 
@@ -136,6 +140,110 @@ const POST_GIST_SCHEMA = z.object({
   gist: z.string().min(1).max(80),
 })
 
+const POST_WITH_LINK_SCHEMA = z.object({
+  gist: z.string().min(1).max(80),
+  linkBrief: z.string().min(1).max(480),
+})
+
+const IGNORED_LINK_EXT_RE = /\.(?:jpe?g|png|gif|webp|svg|mp4|mov|webm|mp3|ogg|wav|pdf|zip|rar|7z|apk|exe|dmg)(?:$|[?#])/i
+
+export function isSafePublicHttpUrl(rawUrl: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  const host = parsed.hostname.toLowerCase()
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    return false
+  }
+  if (
+    host === 't.me' ||
+    host.endsWith('.t.me') ||
+    host === 'telegram.me' ||
+    host === 'telegram.dog'
+  ) {
+    return false
+  }
+  if (IGNORED_LINK_EXT_RE.test(parsed.pathname + parsed.search)) {
+    return false
+  }
+  // Block private/loopback IPv4 & IPv6 literals (SSRF guard)
+  if (
+    /^(?:127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\./.test(host) ||
+    host === '::1' ||
+    host.startsWith('[')
+  ) {
+    return false
+  }
+  return true
+}
+
+export function extractExternalUrlsFromPost(htmlFragment: string, plainText: string): string[] {
+  const candidates: string[] = []
+  const hrefRe = /href="(https?:\/\/[^"]+)"/gi
+  let m: RegExpExecArray | null
+  while ((m = hrefRe.exec(htmlFragment)) !== null) {
+    if (m[1]) candidates.push(m[1].replace(/&amp;/g, '&'))
+  }
+  const textUrlRe = /https?:\/\/[^\s<>()[\]"']+/gi
+  while ((m = textUrlRe.exec(plainText)) !== null) {
+    if (m[0]) candidates.push(m[0].replace(/[.,;:!?)]+$/, ''))
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const url of candidates) {
+    if (seen.has(url)) continue
+    if (!isSafePublicHttpUrl(url)) continue
+    seen.add(url)
+    out.push(url)
+    if (out.length >= 2) break
+  }
+  return out
+}
+
+export async function fetchLinkedPageText(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  if (!isSafePublicHttpUrl(url)) return null
+  try {
+    const res = await fetchImpl(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; PagerBot/1.0)',
+        Accept: 'text/html,application/xhtml+xml,text/plain',
+      },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(5_000),
+    })
+    if (!res.ok) return null
+    const contentType = (res.headers.get('content-type') ?? '').toLowerCase()
+    if (
+      contentType &&
+      !contentType.includes('text/html') &&
+      !contentType.includes('application/xhtml+xml') &&
+      !contentType.includes('text/plain')
+    ) {
+      return null
+    }
+    const raw = (await res.text()).slice(0, 400_000)
+    const stripped = raw
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<(?:nav|header|footer)\b[^>]*>[\s\S]*?<\/(?:nav|header|footer)>/gi, ' ')
+    const text = decodeHtmlEntities(stripped)
+    if (text.length < 120) return null
+    return text.slice(0, 3500)
+  } catch {
+    return null
+  }
+}
+
 export async function summarizeChannelPostOneLine(
   text: string,
   provider?: LlmProvider | null,
@@ -158,10 +266,59 @@ Output ONLY raw JSON: {"gist": string}. No quotes, no emojis at the start, no ma
   }
 }
 
+export async function summarizeChannelPostWithLink(params: {
+  postText: string
+  links?: string[]
+  provider?: LlmProvider | null
+  fetchLinked?: typeof fetchLinkedPageText
+  uiLang?: 'ru' | 'en'
+}): Promise<{ gist: string; fullText: string }> {
+  const externalUrls =
+    params.links && params.links.length > 0
+      ? params.links
+      : extractExternalUrlsFromPost('', params.postText)
+  const targetUrl = externalUrls[0]
+
+  if (targetUrl && params.provider) {
+    const fetchFn = params.fetchLinked ?? fetchLinkedPageText
+    const linkedText = await fetchFn(targetUrl)
+    if (linkedText) {
+      try {
+        const out = await params.provider.completeJson({
+          system: `You summarize a Telegram channel post together with the linked web page for smartglasses.
+Output ONLY raw JSON: {"gist": string, "linkBrief": string}.
+Rules:
+- Use the same language as the post (or Russian if unclear).
+- "gist": ONE very concise headline (<= 42 chars) reflecting the main point including the linked article. No quotes, no markdown.
+- "linkBrief": 2-4 concise sentences (<= 380 chars) summarizing the key facts from the linked article. Plain text only, no markdown, no URLs.`,
+          user: `POST:\n${params.postText.slice(0, 1000)}\n\nLINKED PAGE (${targetUrl}):\n${linkedText.slice(0, 3000)}`,
+          schema: POST_WITH_LINK_SCHEMA,
+          maxTokens: 260,
+        })
+        const gist = toOriginalLens(out.gist, 42) || (await summarizeChannelPostOneLine(params.postText))
+        const brief = toOriginalLens(out.linkBrief, 420)
+        if (brief) {
+          const label = params.uiLang === 'en' ? 'Link brief' : 'По ссылке'
+          return {
+            gist,
+            fullText: `${params.postText}\n\n${label}: ${brief}`.slice(0, 3500),
+          }
+        }
+      } catch {
+        // Fall through to standard single-line summary
+      }
+    }
+  }
+
+  const gist = await summarizeChannelPostOneLine(params.postText, params.provider)
+  return { gist, fullText: params.postText }
+}
+
 export async function syncSingleChannel(params: {
   db: AppDb
   channelRow: typeof channels.$inferSelect
   fetchChannel?: typeof fetchPublicChannelPage
+  fetchLinked?: typeof fetchLinkedPageText
   provider?: LlmProvider | null
   nowMs?: number
   force?: boolean
@@ -191,7 +348,13 @@ export async function syncSingleChannel(params: {
     .from(users)
     .where(eq(users.id, params.channelRow.userId))
     .get()
+  const settingsRow = params.db
+    .select({ uiLang: userSettings.uiLang })
+    .from(userSettings)
+    .where(eq(userSettings.userId, params.channelRow.userId))
+    .get()
   const tz = resolveUserTimeZone(userRow?.tz)
+  const uiLang: 'ru' | 'en' = settingsRow?.uiLang === 'en' ? 'en' : 'ru'
   const todayStartMs = localClockToEpochMs(now, tz, 0, 0, 0)
   const tomorrowStartMs = localClockToEpochMs(now, tz, 1, 0, 0)
 
@@ -212,7 +375,13 @@ export async function syncSingleChannel(params: {
 
   for (const post of candidates) {
     if (post.postId > maxPostId) maxPostId = post.postId
-    const gist = await summarizeChannelPostOneLine(post.text, provider)
+    const { gist, fullText } = await summarizeChannelPostWithLink({
+      postText: post.text,
+      links: post.links,
+      provider,
+      fetchLinked: params.fetchLinked,
+      uiLang,
+    })
     const res = params.db
       .insert(digestPosts)
       .values({
@@ -221,7 +390,7 @@ export async function syncSingleChannel(params: {
         channelTitle: page.title || params.channelRow.title,
         channelUsername: params.channelRow.username,
         postId: post.postId,
-        text: post.text,
+        text: fullText,
         gist,
         publishedAt: post.publishedAt,
         expiresAt: tomorrowStartMs,

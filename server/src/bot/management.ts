@@ -26,12 +26,13 @@ import {
   resolveUserTimeZone,
   type GoogleCalendarClient,
 } from '../lib/google-calendar.js'
+import { publishUserEvent } from '../lib/events.js'
 import { logger } from '../lib/logger.js'
 import { fetchUserUpcomingMeetings, formatTimeHHMM } from '../lib/meetings-service.js'
-import { analyzeNoteText } from '../lib/notes-service.js'
+import { analyzeNoteText, cleanVoiceNoteTranscript, pruneEndedMeetingNotes } from '../lib/notes-service.js'
 import { toOriginalLens } from '../lib/translit.js'
 import type { TranscodeMediaToWavFn } from '../voice/transcode.js'
-import { getUserSettings, patchUserSettings } from '../routes/settings.js'
+import { invalidateHomeCalendarCache } from '../routes/home.js'
 
 const LINK_TOKEN_TTL_MS = 10 * 60 * 1000
 
@@ -97,10 +98,128 @@ function issueGoogleLink(db: AppDb, userId: number, publicBaseUrl: string): stri
   return `${publicBaseUrl}/auth/google/start?t=${encodeURIComponent(rawToken)}`
 }
 
-export function buildSettingsView(db: AppDb, userId: number): {
+type InlineBtn = { text: string; callback_data: string } | { text: string; url: string }
+
+type BotView = {
   text: string
-  replyMarkup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-} {
+  replyMarkup: { inline_keyboard: Array<Array<InlineBtn>> }
+}
+
+async function editOrReplyView(ctx: Context, view: BotView): Promise<void> {
+  const opts =
+    view.replyMarkup.inline_keyboard.length > 0 ? { reply_markup: view.replyMarkup } : undefined
+  if (ctx.callbackQuery) {
+    try {
+      await ctx.editMessageText(view.text, opts)
+      return
+    } catch {
+      // fallback to reply if message is unchanged or not editable
+    }
+  }
+  await ctx.reply(view.text, opts)
+}
+
+export function buildStartView(
+  db: AppDb,
+  userId: number,
+  _botUsername?: string,
+  connectInstructions?: string,
+): BotView {
+  const user = db.select().from(users).where(eq(users.id, userId)).get()
+  const activeDevices = db
+    .select({ id: devices.id })
+    .from(devices)
+    .where(and(eq(devices.userId, userId), isNull(devices.revokedAt)))
+    .all()
+  const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, userId)).get()
+  const notesCount = db
+    .select({ id: notes.id })
+    .from(notes)
+    .where(eq(notes.userId, userId))
+    .all().length
+  const channelsCount = db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(eq(channels.userId, userId))
+    .all().length
+
+  const glassesOk = activeDevices.length > 0
+  const bizOk = Boolean(user?.businessConnectionId && user.isEnabled)
+  const calOk = Boolean(gAcc)
+
+  const lines = [
+    'Pager · Главное меню',
+    '',
+    `Очки: ${glassesOk ? `подключены (${activeDevices.length})` : 'не подключены'} · Business: ${bizOk ? 'вкл' : 'выкл'}`,
+    `Google Calendar: ${calOk ? (gAcc?.email ?? 'подключён') : 'не подключён'}`,
+    `Заметки: ${notesCount} · Каналы: ${channelsCount}`,
+  ]
+  if ((!glassesOk || !bizOk) && connectInstructions) {
+    lines.push('', connectInstructions)
+  }
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          { text: `Заметки (${notesCount})`, callback_data: 'menu:notes' },
+          { text: `Каналы (${channelsCount})`, callback_data: 'menu:channels' },
+        ],
+        [
+          { text: 'Google Calendar', callback_data: 'menu:calendar' },
+          { text: 'Очки и статус', callback_data: 'menu:devices' },
+        ],
+      ],
+    },
+  }
+}
+
+export function buildCalendarView(
+  db: AppDb,
+  userId: number,
+  banner?: string,
+): BotView {
+  const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, userId)).get()
+  const lines: string[] = []
+  if (banner) {
+    lines.push(banner, '')
+  }
+  lines.push('Google Calendar')
+  lines.push('')
+  if (gAcc) {
+    lines.push(`Статус: подключён (${gAcc.email ?? 'аккаунт'})`)
+    if (!hasCalendarWriteScope(gAcc.scope)) {
+      lines.push('Доступ: только чтение — нажмите «Переподключить» для записи.')
+    } else {
+      lines.push('Доступ: чтение и создание/перенос встреч.')
+    }
+  } else {
+    lines.push('Статус: не подключён')
+    lines.push('Без календаря раздел «Встречи» и привязка заметок ко встречам на очках недоступны.')
+  }
+
+  const keyboard: Array<Array<{ text: string; callback_data: string }>> = gAcc
+    ? [
+        [
+          { text: 'Отключить календарь', callback_data: 'st:google:disconnect' },
+          { text: 'Переподключить', callback_data: 'st:google:connect' },
+        ],
+        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+      ]
+    : [
+        [{ text: 'Подключить Google Calendar', callback_data: 'st:google:connect' }],
+        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+      ]
+
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
+}
+
+export function buildSettingsView(
+  db: AppDb,
+  userId: number,
+  options?: { confirmUnpair?: boolean; banner?: string },
+): BotView {
   const user = db.select().from(users).where(eq(users.id, userId)).get()
   const activeDevices = db
     .select({ id: devices.id })
@@ -114,7 +233,6 @@ export function buildSettingsView(db: AppDb, userId: number): {
     .all()
   const uniqueChats = new Set(chatIds.map((r) => r.chatId)).size
   const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, userId)).get()
-  const cfg = getUserSettings(db, userId)
 
   const glassesLine =
     activeDevices.length > 0
@@ -122,63 +240,51 @@ export function buildSettingsView(db: AppDb, userId: number): {
       : 'Очки: не подключены'
   const bizLine =
     user?.businessConnectionId && user.isEnabled
-      ? `Автоматизация чатов: включена (${uniqueChats} чатов)`
-      : 'Автоматизация чатов: не подключена'
+      ? `Telegram Business: включён (${uniqueChats} чатов)`
+      : 'Telegram Business: не подключён'
   const calLine = gAcc
-    ? `Google Calendar: ${gAcc.email ?? 'подключён'}${hasCalendarWriteScope(gAcc.scope) ? '' : ' (только чтение — переподключите)'}`
+    ? `Google Calendar: ${gAcc.email ?? 'подключён'}`
     : 'Google Calendar: не подключён'
 
-  const flag = (on: boolean) => (on ? '[Вкл]' : '[Выкл]')
-  const text = [
-    'Настройки Pager',
+  const lines: string[] = []
+  if (options?.banner) {
+    lines.push(options.banner, '')
+  }
+  lines.push(
+    'Очки и подключение',
     '',
     glassesLine,
     bizLine,
     calLine,
     '',
-    'Уведомления:',
-    `• Встречи: ${flag(cfg.meetingReminders)}`,
-    `• Бриф в напоминаниях: ${flag(cfg.briefAlerts)}`,
-    `• «Ты занят»: ${flag(cfg.conflictAlerts)}`,
-    `• Задачи и обещания: ${flag(cfg.taskReminders)}`,
-  ].join('\n')
+    'Любой текст или голосовое сообщение в этом чате сохраняется как заметка. Напоминания приходят только на очки.',
+  )
+  if (options?.confirmUnpair) {
+    lines.push('', 'Отвязать все очки и сбросить подключение?')
+  }
 
-  const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
-    [
-      {
-        text: `Встречи: ${cfg.meetingReminders ? 'Вкл' : 'Выкл'}`,
-        callback_data: 'st:toggle:meetingReminders',
-      },
-      {
-        text: `Бриф: ${cfg.briefAlerts ? 'Вкл' : 'Выкл'}`,
-        callback_data: 'st:toggle:briefAlerts',
-      },
-    ],
-    [
-      {
-        text: `Ты занят: ${cfg.conflictAlerts ? 'Вкл' : 'Выкл'}`,
-        callback_data: 'st:toggle:conflictAlerts',
-      },
-      {
-        text: `Задачи: ${cfg.taskReminders ? 'Вкл' : 'Выкл'}`,
-        callback_data: 'st:toggle:taskReminders',
-      },
-    ],
-    [
-      gAcc
-        ? { text: 'Отключить Google', callback_data: 'st:google:disconnect' }
-        : { text: 'Подключить календарь', callback_data: 'st:google:connect' },
-      { text: 'Отвязать очки', callback_data: 'st:glasses:unpair' },
-    ],
-  ]
+  const keyboard: Array<Array<{ text: string; callback_data: string }>> = options?.confirmUnpair
+    ? [
+        [
+          { text: 'Да, отвязать очки', callback_data: 'st:glasses:unpair' },
+          { text: 'Отмена', callback_data: 'menu:devices' },
+        ],
+        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+      ]
+    : [
+        ...(activeDevices.length > 0
+          ? [[{ text: 'Отвязать очки', callback_data: 'st:glasses:unpair_ask' }]]
+          : []),
+        [
+          { text: 'Обновить статус', callback_data: 'menu:devices' },
+          { text: '« Главное меню', callback_data: 'menu:home' },
+        ],
+      ]
 
-  return { text, replyMarkup: { inline_keyboard: keyboard } }
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
 
-export function buildNotesListView(db: AppDb, userId: number): {
-  text: string
-  replyMarkup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-} {
+export function buildNotesListView(db: AppDb, userId: number): BotView {
   const userRow = db.select({ tz: users.tz }).from(users).where(eq(users.id, userId)).get()
   const tz = resolveUserTimeZone(userRow?.tz)
   const rows = db
@@ -191,36 +297,123 @@ export function buildNotesListView(db: AppDb, userId: number): {
 
   if (rows.length === 0) {
     return {
-      text: 'Заметок пока нет.\nПришлите боту любой текст или голосовое сообщение — я сохраню его как заметку.',
-      replyMarkup: { inline_keyboard: [] },
+      text: 'Мои заметки\n\nЗаметок пока нет.\nНажмите «+ Новая заметка» или просто отправьте текст/голосовое сообщение боту.',
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: '+ Новая заметка', callback_data: 'nt:new' }],
+          [{ text: '« Главное меню', callback_data: 'menu:home' }],
+        ],
+      },
     }
   }
 
-  const lines = ['Мои заметки (новые сверху):', '']
+  const lines = ['Мои заметки (нажмите на заметку для действий):', '']
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = []
 
+  // Keep total message comfortably inside Telegram's 4096-char limit while showing full text
+  let charBudget = 3400
   rows.forEach((n, idx) => {
     const num = idx + 1
-    const snippet = toOriginalLens(n.text, 55)
     const meetTag = n.meetingTitle ? ` [${n.meetingTitle}]` : ''
     const remTag =
       n.remindAt && !n.taskCompletedAt ? ` (напомн. ${formatTimeHHMM(n.remindAt, tz)})` : ''
-    lines.push(`${num}. ${snippet}${meetTag}${remTag}`)
-    keyboard.push([
-      { text: `#${num} Изменить`, callback_data: `nt:edit:${n.id}` },
-      { text: `#${num} Встреча`, callback_data: `nt:pickm:${n.id}` },
-      { text: `#${num} Без встречи`, callback_data: `nt:unm:${n.id}` },
-      { text: `#${num} Удалить`, callback_data: `nt:del:${n.id}` },
-    ])
+    const cleanBody = n.text.replace(/\s+/g, ' ').trim()
+    const allowed = Math.max(80, Math.min(cleanBody.length, charBudget))
+    const displayed =
+      cleanBody.length <= allowed ? cleanBody : `${cleanBody.slice(0, allowed - 1).trimEnd()}…`
+    const entry = `${num}. ${displayed}${meetTag}${remTag}`
+    charBudget = Math.max(80, charBudget - entry.length - 2)
+    lines.push(entry)
+
+    const btnLabel = `${num}. ${toOriginalLens(cleanBody, 24)}`
+    keyboard.push([{ text: btnLabel, callback_data: `nt:view:${n.id}` }])
   })
+
+  keyboard.push([
+    { text: '+ Новая заметка', callback_data: 'nt:new' },
+    { text: 'Обновить', callback_data: 'menu:notes' },
+  ])
+  keyboard.push([{ text: '« Главное меню', callback_data: 'menu:home' }])
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
 
-export function buildChannelsView(db: AppDb, userId: number): {
-  text: string
-  replyMarkup: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-} {
+export function buildNoteDetailView(
+  db: AppDb,
+  userId: number,
+  noteId: number,
+  options?: { confirmDelete?: boolean; banner?: string },
+): BotView | null {
+  const n = db
+    .select()
+    .from(notes)
+    .where(and(eq(notes.id, noteId), eq(notes.userId, userId)))
+    .get()
+  if (!n) return null
+
+  const userRow = db.select({ tz: users.tz }).from(users).where(eq(users.id, userId)).get()
+  const tz = resolveUserTimeZone(userRow?.tz)
+  const hasCalendar = Boolean(
+    db.select({ userId: googleAccounts.userId }).from(googleAccounts).where(eq(googleAccounts.userId, userId)).get(),
+  )
+
+  const lines: string[] = []
+  if (options?.banner) {
+    lines.push(options.banner, '')
+  }
+  lines.push('Заметка', '', n.text.slice(0, 3500), '')
+  lines.push(`Встреча: ${n.meetingTitle ? n.meetingTitle : 'не привязана'}`)
+  if (n.remindAt && !n.taskCompletedAt) {
+    lines.push(`Напоминание: ${formatTimeHHMM(n.remindAt, tz)}`)
+  }
+  if (options?.confirmDelete) {
+    lines.push('', 'Точно удалить эту заметку?')
+  }
+
+  if (options?.confirmDelete) {
+    return {
+      text: lines.join('\n'),
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: 'Да, удалить', callback_data: `nt:del:${n.id}` },
+            { text: 'Отмена', callback_data: `nt:view:${n.id}` },
+          ],
+        ],
+      },
+    }
+  }
+
+  const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
+    [
+      { text: 'Изменить текст', callback_data: `nt:edit:${n.id}` },
+      ...(hasCalendar
+        ? [
+            {
+              text: n.meetingEventId ? 'Сменить встречу' : 'Привязать к встрече',
+              callback_data: `nt:pickm:${n.id}`,
+            },
+          ]
+        : []),
+    ],
+  ]
+
+  const secondRow: Array<{ text: string; callback_data: string }> = []
+  if (n.meetingEventId) {
+    secondRow.push({ text: 'Отвязать от встречи', callback_data: `nt:unm:${n.id}` })
+  }
+  secondRow.push({ text: 'Удалить', callback_data: `nt:delask:${n.id}` })
+  keyboard.push(secondRow)
+
+  keyboard.push([
+    { text: '« К заметкам', callback_data: 'menu:notes' },
+    { text: '« Главное меню', callback_data: 'menu:home' },
+  ])
+
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
+}
+
+export function buildChannelsView(db: AppDb, userId: number): BotView {
   const rows = db
     .select()
     .from(channels)
@@ -234,21 +427,24 @@ export function buildChannelsView(db: AppDb, userId: number): {
   if (rows.length === 0) {
     lines.push(
       'Подписок пока нет.',
-      'Пришлите ссылку вида t.me/durov или перешлите сюда пост из публичного канала.',
+      'Нажмите «+ Добавить канал», пришлите ссылку t.me/<канал> или перешлите пост из публичного канала.',
     )
   } else {
     rows.forEach((ch, idx) => {
       lines.push(`${idx + 1}. ${ch.title} (@${ch.username})`)
       keyboard.push([
         {
-          text: `Убрать: ${toOriginalLens(ch.title, 18)}`,
+          text: `Убрать: ${toOriginalLens(ch.title, 20)}`,
           callback_data: `ch:del:${ch.id}`,
         },
       ])
     })
   }
 
-  keyboard.push([{ text: 'Добавить канал', callback_data: 'ch:add' }])
+  keyboard.push([
+    { text: '+ Добавить канал', callback_data: 'ch:add' },
+    { text: '« Главное меню', callback_data: 'menu:home' },
+  ])
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
 
@@ -332,6 +528,7 @@ export function registerBotManagement(params: {
       channelId: channelRow.id,
       initialPosts: synced.addedPosts,
     })
+    publishUserEvent(userId, { type: 'sync', scope: 'digest' })
 
     const view = buildChannelsView(db, userId)
     await ctx.reply(
@@ -353,11 +550,13 @@ export function registerBotManagement(params: {
         .where(and(eq(notes.id, pending.noteId), eq(notes.userId, userId)))
         .get()
       if (existing) {
+        const provider = resolveProvider(userId)
         const analysis = await analyzeNoteText({
           db,
           userId,
           text: cleaned,
           calendarClient,
+          provider,
         })
         db.update(notes)
           .set({
@@ -367,10 +566,13 @@ export function registerBotManagement(params: {
           })
           .where(eq(notes.id, existing.id))
           .run()
-        const view = buildNotesListView(db, userId)
-        await ctx.reply(`Заметка обновлена.\n\n${view.text}`, {
-          reply_markup: view.replyMarkup,
+        publishUserEvent(userId, { type: 'sync', scope: 'notes' })
+        const detail = buildNoteDetailView(db, userId, existing.id, {
+          banner: 'Заметка обновлена ✓',
         })
+        if (detail) {
+          await ctx.reply(detail.text, { reply_markup: detail.replyMarkup })
+        }
         return
       }
     }
@@ -397,8 +599,12 @@ export function registerBotManagement(params: {
         updatedAt: now,
       })
       .run()
+    publishUserEvent(userId, { type: 'sync', scope: 'notes' })
     const noteId = Number(ins.lastInsertRowid)
     const remInfo = analysis.taskReminder ? `\nНапоминание: ${analysis.taskReminder.label}` : ''
+    const hasCalendar = Boolean(
+      db.select({ userId: googleAccounts.userId }).from(googleAccounts).where(eq(googleAccounts.userId, userId)).get(),
+    )
 
     if (analysis.matchedMeeting) {
       const m = analysis.matchedMeeting
@@ -414,7 +620,11 @@ export function registerBotManagement(params: {
                 },
               ],
               [
-                { text: 'Нет, просто заметка', callback_data: `nt:unm:${noteId}` },
+                { text: 'Выбрать другую', callback_data: `nt:pickm:${noteId}` },
+                { text: 'Открыть заметку', callback_data: `nt:view:${noteId}` },
+              ],
+              [
+                { text: 'Без встречи', callback_data: `nt:unm:${noteId}` },
                 { text: 'Удалить', callback_data: `nt:del:${noteId}` },
               ],
             ],
@@ -424,7 +634,20 @@ export function registerBotManagement(params: {
       return
     }
 
-    await ctx.reply(`Заметка сохранена.${remInfo}`)
+    await ctx.reply(`Заметка сохранена.${remInfo}`, {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            ...(hasCalendar ? [{ text: 'Привязать к встрече', callback_data: `nt:pickm:${noteId}` }] : []),
+            { text: 'Открыть заметку', callback_data: `nt:view:${noteId}` },
+          ],
+          [
+            { text: 'Мои заметки', callback_data: 'menu:notes' },
+            { text: 'Удалить', callback_data: `nt:del:${noteId}` },
+          ],
+        ],
+      },
+    })
   }
 
   bot.command('settings', async (ctx) => {
@@ -437,10 +660,9 @@ export function registerBotManagement(params: {
   bot.command('notes', async (ctx) => {
     if (!ctx.from) return
     const user = upsertTgUserLocal(db, ctx.from)
+    await pruneEndedMeetingNotes({ db, userId: user.id, calendarClient }).catch(() => 0)
     const view = buildNotesListView(db, user.id)
-    await ctx.reply(view.text, {
-      ...(view.replyMarkup.inline_keyboard.length > 0 ? { reply_markup: view.replyMarkup } : {}),
-    })
+    await ctx.reply(view.text, { reply_markup: view.replyMarkup })
   })
 
   bot.command('channels', async (ctx) => {
@@ -477,19 +699,56 @@ export function registerBotManagement(params: {
       const rawBuf = await downloadFile(media.file_id)
       const wavBuf = await transcodeMedia(rawBuf)
       const { transcript } = await provider.transcribeAudio(wavBuf, 'audio/wav')
-      if (!transcript.trim()) {
+      const rawTranscript = transcript.trim()
+      if (!rawTranscript) {
         await ctx.reply('Не удалось разобрать речь в голосовом сообщении.')
         return
       }
+      const cleanedTranscript = await cleanVoiceNoteTranscript(rawTranscript, provider)
       logger.info('bot_voice_note_transcribed', {
         userId: user.id,
         duration: media.duration ?? 0,
-        textLen: transcript.trim().length,
+        textLen: cleanedTranscript.length,
       })
-      await saveIncomingBotNote(ctx, user.id, transcript.trim())
+      await saveIncomingBotNote(ctx, user.id, cleanedTranscript)
     } catch {
       await ctx.reply('Ошибка при расшифровке голосовой заметки.')
     }
+  })
+
+  // Native Telegram channel picker response (KeyboardButtonRequestChat)
+  bot.on('message:chat_shared', async (ctx) => {
+    if (ctx.chat.type !== 'private' || !ctx.from) return
+    const shared = ctx.message.chat_shared
+    if (!shared) return
+
+    clearPendingState(ctx.from.id)
+    const user = upsertTgUserLocal(db, ctx.from)
+
+    let username = shared.username?.trim() ?? ''
+    if (!username) {
+      try {
+        const chatInfo = await ctx.api.getChat(shared.chat_id)
+        if ('username' in chatInfo && typeof chatInfo.username === 'string') {
+          username = chatInfo.username.trim()
+        }
+      } catch {
+        // ignore getChat failure
+      }
+    }
+
+    if (!username) {
+      await ctx.reply(
+        'У выбранного канала нет публичного @username — дайджест работает только с публичными каналами.',
+        { reply_markup: { remove_keyboard: true } },
+      )
+      return
+    }
+
+    await ctx.reply(`Подключаю @${username}…`, {
+      reply_markup: { remove_keyboard: true },
+    })
+    await trySubscribeChannel(ctx, user.id, username)
   })
 
   // Forwarded post from channel or text message in private bot chat
@@ -559,6 +818,7 @@ export function registerBotManagement(params: {
     }
 
     if (
+      !data.startsWith('menu:') &&
       !data.startsWith('st:') &&
       !data.startsWith('nt:') &&
       !data.startsWith('ch:') &&
@@ -571,46 +831,67 @@ export function registerBotManagement(params: {
 
     const user = upsertTgUserLocal(db, from)
 
-    // Settings callbacks
-    if (data.startsWith('st:toggle:')) {
-      const field = data.slice('st:toggle:'.length) as
-        | 'meetingReminders'
-        | 'briefAlerts'
-        | 'conflictAlerts'
-        | 'taskReminders'
-      const cur = getUserSettings(db, user.id)
-      if (field in cur) {
-        patchUserSettings(db, user.id, { [field]: !cur[field] })
-      }
-      const view = buildSettingsView(db, user.id)
-      await ctx.answerCallbackQuery({ text: 'Обновлено' })
-      try {
-        await ctx.editMessageText(view.text, { reply_markup: view.replyMarkup })
-      } catch {
-        await ctx.reply(view.text, { reply_markup: view.replyMarkup })
-      }
+    // Menu navigation callbacks
+    if (data === 'menu:home') {
+      clearPendingState(from.id)
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildStartView(db, user.id))
+      return
+    }
+    if (data === 'menu:notes') {
+      clearPendingState(from.id)
+      await ctx.answerCallbackQuery()
+      await pruneEndedMeetingNotes({ db, userId: user.id, calendarClient }).catch(() => 0)
+      await editOrReplyView(ctx, buildNotesListView(db, user.id))
+      return
+    }
+    if (data === 'menu:calendar') {
+      clearPendingState(from.id)
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildCalendarView(db, user.id))
+      return
+    }
+    if (data === 'menu:channels') {
+      clearPendingState(from.id)
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildChannelsView(db, user.id))
+      return
+    }
+    if (data === 'menu:devices' || data === 'menu:settings') {
+      clearPendingState(from.id)
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildSettingsView(db, user.id))
       return
     }
 
+    // Settings / Calendar / Devices callbacks
     if (data === 'st:google:connect') {
       const url = issueGoogleLink(db, user.id, params.resolvePublicBaseUrl())
       await ctx.answerCallbackQuery()
-      await ctx.reply(
-        `Откройте ссылку в браузере, чтобы подключить Google Calendar (чтение и запись):\n${url}`,
-        { link_preview_options: { is_disabled: true } },
-      )
+      await editOrReplyView(ctx, {
+        text: 'Подключение Google Calendar\n\nНажмите кнопку ниже, чтобы разрешить доступ к календарю в браузере (ссылка действует 10 минут). После завершения вернитесь сюда.',
+        replyMarkup: {
+          inline_keyboard: [
+            [{ text: 'Открыть Google Calendar', url }],
+            [{ text: '« Назад к календарю', callback_data: 'menu:calendar' }],
+          ],
+        },
+      })
       return
     }
 
     if (data === 'st:google:disconnect') {
       db.delete(googleAccounts).where(eq(googleAccounts.userId, user.id)).run()
-      const view = buildSettingsView(db, user.id)
-      await ctx.answerCallbackQuery({ text: 'Google Calendar отключён' })
-      try {
-        await ctx.editMessageText(view.text, { reply_markup: view.replyMarkup })
-      } catch {
-        await ctx.reply(view.text, { reply_markup: view.replyMarkup })
-      }
+      invalidateHomeCalendarCache(user.id)
+      publishUserEvent(user.id, { type: 'sync', scope: 'calendar' })
+      await ctx.answerCallbackQuery({ text: 'Google Calendar отключён ✓' })
+      await editOrReplyView(ctx, buildCalendarView(db, user.id, 'Google Calendar отключён ✓'))
+      return
+    }
+
+    if (data === 'st:glasses:unpair_ask') {
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildSettingsView(db, user.id, { confirmUnpair: true }))
       return
     }
 
@@ -619,14 +900,12 @@ export function registerBotManagement(params: {
         .set({ revokedAt: Date.now() })
         .where(and(eq(devices.userId, user.id), isNull(devices.revokedAt)))
         .run()
+      db.delete(googleAccounts).where(eq(googleAccounts.userId, user.id)).run()
       db.delete(aiSettings).where(eq(aiSettings.userId, user.id)).run()
-      const view = buildSettingsView(db, user.id)
-      await ctx.answerCallbackQuery({ text: 'Очки отвязаны' })
-      try {
-        await ctx.editMessageText(view.text, { reply_markup: view.replyMarkup })
-      } catch {
-        await ctx.reply(view.text, { reply_markup: view.replyMarkup })
-      }
+      invalidateHomeCalendarCache(user.id)
+      publishUserEvent(user.id, { type: 'sync', scope: 'all' })
+      await ctx.answerCallbackQuery({ text: 'Очки отвязаны ✓' })
+      await editOrReplyView(ctx, buildSettingsView(db, user.id, { banner: 'Очки отвязаны ✓' }))
       return
     }
 
@@ -636,15 +915,47 @@ export function registerBotManagement(params: {
       const action = parts[1]
       const noteId = Number(parts[2])
 
+      if (action === 'new') {
+        clearPendingState(from.id)
+        await ctx.answerCallbackQuery()
+        await editOrReplyView(ctx, {
+          text: 'Новая заметка\n\nОтправьте в чат текст или голосовое сообщение — я очищу речь от лишних слов, поставлю напоминание и проверю привязку ко встрече.',
+          replyMarkup: {
+            inline_keyboard: [[{ text: '« К заметкам', callback_data: 'menu:notes' }]],
+          },
+        })
+        return
+      }
+
+      if (action === 'view' && noteId) {
+        await ctx.answerCallbackQuery()
+        const detail = buildNoteDetailView(db, user.id, noteId)
+        if (!detail) {
+          await editOrReplyView(ctx, buildNotesListView(db, user.id))
+          return
+        }
+        await editOrReplyView(ctx, detail)
+        return
+      }
+
+      if (action === 'delask' && noteId) {
+        await ctx.answerCallbackQuery()
+        const detail = buildNoteDetailView(db, user.id, noteId, { confirmDelete: true })
+        if (!detail) {
+          await editOrReplyView(ctx, buildNotesListView(db, user.id))
+          return
+        }
+        await editOrReplyView(ctx, detail)
+        return
+      }
+
       if (action === 'del' && noteId) {
         db.delete(notes)
           .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
           .run()
-        await ctx.answerCallbackQuery({ text: 'Заметка удалена' })
-        const view = buildNotesListView(db, user.id)
-        await ctx.reply(view.text, {
-          ...(view.replyMarkup.inline_keyboard.length > 0 ? { reply_markup: view.replyMarkup } : {}),
-        })
+        publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
+        await ctx.answerCallbackQuery({ text: 'Заметка удалена ✓' })
+        await editOrReplyView(ctx, buildNotesListView(db, user.id))
         return
       }
 
@@ -653,7 +964,14 @@ export function registerBotManagement(params: {
           .set({ meetingEventId: null, meetingTitle: null, updatedAt: Date.now() })
           .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
           .run()
+        publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
         await ctx.answerCallbackQuery({ text: 'Сохранено без встречи' })
+        const detail = buildNoteDetailView(db, user.id, noteId, {
+          banner: 'Привязка к встрече убрана ✓',
+        })
+        if (detail) {
+          await editOrReplyView(ctx, detail)
+        }
         return
       }
 
@@ -664,33 +982,59 @@ export function registerBotManagement(params: {
           expiresAt: Date.now() + 5 * 60_000,
         })
         await ctx.answerCallbackQuery()
-        await ctx.reply('Пришлите новый текст или голосовое для этой заметки:')
+        await editOrReplyView(ctx, {
+          text: 'Редактирование заметки\n\nОтправьте в чат новый текст или голосовое сообщение:',
+          replyMarkup: {
+            inline_keyboard: [[{ text: '« Отмена', callback_data: `nt:view:${noteId}` }]],
+          },
+        })
         return
       }
 
       if (action === 'pickm' && noteId) {
         await ctx.answerCallbackQuery()
         try {
-          const { events, tz } = await fetchUserUpcomingMeetings({
+          const { connected, events, tz } = await fetchUserUpcomingMeetings({
             db,
             userId: user.id,
             calendarClient,
             nowMs: Date.now(),
             horizonHours: 72,
           })
-          if (events.length === 0) {
-            await ctx.reply('Ближайших встреч в календаре не найдено.')
+          if (!connected) {
+            await editOrReplyView(ctx, {
+              text: 'Google Calendar не подключён.\nПодключите его в разделе календаря.',
+              replyMarkup: {
+                inline_keyboard: [
+                  [{ text: 'Перейти к календарю', callback_data: 'menu:calendar' }],
+                  [{ text: '« Назад к заметке', callback_data: `nt:view:${noteId}` }],
+                ],
+              },
+            })
             return
           }
-          const kb = events.slice(0, 5).map((ev) => [
+          if (events.length === 0) {
+            await editOrReplyView(ctx, {
+              text: 'Ближайших встреч в календаре не найдено.',
+              replyMarkup: {
+                inline_keyboard: [[{ text: '« Назад к заметке', callback_data: `nt:view:${noteId}` }]],
+              },
+            })
+            return
+          }
+          const kb = events.slice(0, 6).map((ev) => [
             {
-              text: `${toOriginalLens(ev.summary, 18)} ${formatTimeHHMM(ev.startMs, tz)}`,
+              text: `${toOriginalLens(ev.summary, 20)} · ${formatTimeHHMM(ev.startMs, tz)}`,
               callback_data: `nt:bind:${noteId}:${ev.id.slice(0, 40)}`,
             },
           ])
-          kb.push([{ text: 'Без встречи', callback_data: `nt:unm:${noteId}` }])
-          await ctx.reply('Выберите встречу для заметки:', {
-            reply_markup: { inline_keyboard: kb },
+          kb.push([
+            { text: 'Без встречи', callback_data: `nt:unm:${noteId}` },
+            { text: '« Назад к заметке', callback_data: `nt:view:${noteId}` },
+          ])
+          await editOrReplyView(ctx, {
+            text: 'Выберите встречу для привязки заметки:',
+            replyMarkup: { inline_keyboard: kb },
           })
         } catch {
           await ctx.reply('Не удалось загрузить встречи из Google Calendar.')
@@ -719,8 +1063,14 @@ export function registerBotManagement(params: {
               })
               .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
               .run()
+            publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
             await ctx.answerCallbackQuery({ text: `Привязано: ${label}` })
-            await ctx.reply(`Заметка привязана ко встрече «${label}».`)
+            const detail = buildNoteDetailView(db, user.id, noteId, {
+              banner: `Привязано к «${label}» ✓`,
+            })
+            if (detail) {
+              await editOrReplyView(ctx, detail)
+            }
             return
           }
         } catch {
@@ -735,7 +1085,32 @@ export function registerBotManagement(params: {
     if (data === 'ch:add') {
       setPendingState(from.id, { kind: 'add_channel', expiresAt: Date.now() + 5 * 60_000 })
       await ctx.answerCallbackQuery()
-      await ctx.reply('Пришлите ссылку t.me/<канал>, @username или перешлите пост из публичного канала:')
+      await editOrReplyView(ctx, {
+        text: 'Добавление канала\n\nНажмите кнопку «Выбрать канал» под полем ввода (откроется список ваших каналов), либо отправьте ссылку t.me/<канал> / перешлите пост из канала.',
+        replyMarkup: {
+          inline_keyboard: [[{ text: '« Назад к каналам', callback_data: 'menu:channels' }]],
+        },
+      })
+      await ctx.reply('Нажмите «Выбрать канал», чтобы выбрать публичный канал из списка:', {
+        reply_markup: {
+          resize_keyboard: true,
+          one_time_keyboard: true,
+          keyboard: [
+            [
+              {
+                text: 'Выбрать канал',
+                request_chat: {
+                  request_id: 101,
+                  chat_is_channel: true,
+                  chat_has_username: true,
+                  request_title: true,
+                  request_username: true,
+                },
+              },
+            ],
+          ],
+        },
+      })
       return
     }
 
@@ -744,13 +1119,9 @@ export function registerBotManagement(params: {
       db.delete(channels)
         .where(and(eq(channels.id, chId), eq(channels.userId, user.id)))
         .run()
-      const view = buildChannelsView(db, user.id)
-      await ctx.answerCallbackQuery({ text: 'Канал удалён' })
-      try {
-        await ctx.editMessageText(view.text, { reply_markup: view.replyMarkup })
-      } catch {
-        await ctx.reply(view.text, { reply_markup: view.replyMarkup })
-      }
+      publishUserEvent(user.id, { type: 'sync', scope: 'digest' })
+      await ctx.answerCallbackQuery({ text: 'Канал удалён ✓' })
+      await editOrReplyView(ctx, buildChannelsView(db, user.id))
       return
     }
 
