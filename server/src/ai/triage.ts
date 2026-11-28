@@ -106,7 +106,8 @@ Rules:
   - Every reply MUST differ in meaning/action (not just rewording the same idea). Avoid generic filler unless truly appropriate.
   - If "Relevant user notes" are provided and answer the sender's question (e.g. prices, rates, addresses, details), use those exact facts/numbers directly in the reply (e.g. "Сайт под ключ - от 800$").
   - Calendar safety (STRICT): If "Calendar context" says the user is BUSY at the requested time, NEVER generate replies saying "free", "yes", "works", or agreeing to that time — only offer free alternative slots or polite decline/reschedule. Never invent availability that contradicts Calendar context.
-  - CRITICAL: Every draft's "text" MUST be concise (<= 32 characters) AND "lens" MUST be 100% IDENTICAL to "text" (exact same characters, no shortening or rephrasing, same original language/script — keep Russian in Cyrillic, English in English). The exact text shown on the glasses will be sent verbatim.
+  - CRITICAL LANGUAGE RULE: Every draft in "drafts" and "gist" MUST be in the EXACT SAME LANGUAGE as "Latest incoming message" (even if recent chat messages, user notes, or calendar events are in another language). If "Latest incoming message" is in English, write ALL drafts and gist in English. If it is in Russian, write ALL drafts and gist in Russian.
+  - CRITICAL: Every draft's "text" MUST be concise (<= 32 characters) AND "lens" MUST be 100% IDENTICAL to "text" (exact same characters, no shortening or rephrasing). The exact text shown on the glasses will be sent verbatim.
   - Always set "slot" to null.
 - Output strictly raw JSON. No markdown fences, no explanations.`
 
@@ -254,6 +255,12 @@ function normalizeTriageResult(
   }
 }
 
+function detectIncomingLanguageHint(text: string): string {
+  if (/[а-яёўқғҳ]/i.test(text)) return 'Russian (Cyrillic) — match the exact language of the incoming message'
+  if (/[a-z]/i.test(text)) return 'English — match the exact language of the incoming message (do NOT reply in Russian)'
+  return 'Same language as Latest incoming message'
+}
+
 export function buildTriageUserPrompt(input: TriageInput): string {
   const nowIso = new Date(input.nowMs ?? Date.now()).toISOString()
   const historyLines = input.recentMessages
@@ -276,6 +283,7 @@ export function buildTriageUserPrompt(input: TriageInput): string {
     slotLines ? `Available calendar slots:\n${slotLines}` : '',
     noteLines ? `Relevant user notes:\n${noteLines}` : '',
     historyLines ? `Recent chat messages:\n${historyLines}` : '',
+    `Required language for gist and ALL drafts: ${detectIncomingLanguageHint(input.text)}`,
     `Latest incoming message:\n${input.text || '[media]'}`,
   ]
     .filter(Boolean)

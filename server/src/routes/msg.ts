@@ -489,6 +489,7 @@ export function createMsgRouter(options?: {
         })
       : null
 
+    let calendarConnected = false
     let alreadyScheduledAtSlot = false
     if (!promiseSuggestion && proposedMeeting && isAffirmativeReply) {
       try {
@@ -499,6 +500,7 @@ export function createMsgRouter(options?: {
           nowMs: now,
           horizonHours: 72,
         })
+        calendarConnected = fetched.connected
         if (fetched.connected) {
           alreadyScheduledAtSlot = fetched.events.some(
             (ev) =>
@@ -508,12 +510,16 @@ export function createMsgRouter(options?: {
           )
         }
       } catch {
-        // Keep suggestion if calendar check fails
+        calendarConnected = false
       }
     }
 
     const suggestCreateMeeting = Boolean(
-      !promiseSuggestion && proposedMeeting && isAffirmativeReply && !alreadyScheduledAtSlot,
+      !promiseSuggestion &&
+        proposedMeeting &&
+        isAffirmativeReply &&
+        calendarConnected &&
+        !alreadyScheduledAtSlot,
     )
 
     logger.info('msg_replied', {

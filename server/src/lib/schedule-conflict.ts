@@ -118,8 +118,10 @@ export function evaluateProposedMeeting(params: {
   nowMs: number
   tz: string
   lang?: 'ru' | 'en'
+  replyLang?: 'ru' | 'en'
 }): ProposedMeetingEvaluation | null {
   const lang = params.lang === 'en' ? 'en' : 'ru'
+  const replyLang = params.replyLang ?? (/[а-яёўқғҳ]/i.test(params.text) ? 'ru' : 'en')
   const parsed = parseProposedMeetingTime(params.text, params.nowMs, params.tz, lang)
   if (!parsed) return null
 
@@ -173,7 +175,7 @@ export function evaluateProposedMeeting(params: {
     ? formatTimeHHMM(Date.parse(altSlots[0].startIso), params.tz)
     : null
   const freeReplyDraft =
-    lang === 'en'
+    replyLang === 'en'
       ? firstFreeHHMM
         ? toOriginalLens(`Busy, how about ${firstFreeHHMM}?`, 32)
         : toOriginalLens('Busy then, later?', 32)

@@ -2380,8 +2380,17 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
           }
           return returnToHome()
         })
-        .catch(() => {
+        .catch((err: unknown) => {
           isActionInFlight = false
+          const msg = err instanceof Error ? err.message : ''
+          if (msg.includes('google_calendar_not_connected') || msg.includes('400')) {
+            activeProposedMeeting = null
+            preparedBrief = null
+            if (activeCard) {
+              activeCard = { ...activeCard, proposedMeeting: undefined }
+            }
+            return returnToHome()
+          }
           return openNewMeetingScreen(pm, proposedMeetingChatId)
         })
     }, 1000)
