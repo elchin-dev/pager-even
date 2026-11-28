@@ -401,7 +401,12 @@ export function createBot(
     nowMs: number
     provider: LlmProvider | null
   }) {
-    const matchedNotes = findRelevantNotes(db, params.ownerId, params.text, 3)
+    const matchedNotes = findRelevantNotes(
+      db,
+      params.ownerId,
+      `${params.fromDisplayName} ${params.text}`,
+      5,
+    )
     const relevantNotes =
       matchedNotes.length > 0 ? matchedNotes : getRecentNotesForContext(db, params.ownerId, 5)
 

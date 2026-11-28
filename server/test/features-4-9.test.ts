@@ -1311,6 +1311,12 @@ test('findRelevantNotes matches food/preference notes for dinner questions', () 
         },
         {
           userId: 1,
+          text: 'Гульнора — это моя мама',
+          createdAt: nowMs,
+          updatedAt: nowMs,
+        },
+        {
+          userId: 1,
           text: 'Оплатить интернет в пятницу',
           createdAt: nowMs,
           updatedAt: nowMs,
@@ -1321,11 +1327,12 @@ test('findRelevantNotes matches food/preference notes for dinner questions', () 
     const matched = findRelevantNotes(
       db,
       1,
-      'Что приготовить на ужин, котлеты или что-то другое?',
-      3,
+      'Гульнора Что приготовить на ужин, котлеты или что-то другое?',
+      5,
     )
-    assert.equal(matched.length, 1)
-    assert.match(matched[0]!.text, /куриный суп/i)
+    assert.equal(matched.length, 2)
+    assert.ok(matched.some((n) => /куриный суп/i.test(n.text)))
+    assert.ok(matched.some((n) => /моя мама/i.test(n.text)))
 
     const prompt = buildTriageUserPrompt({
       fromName: 'Мама',
