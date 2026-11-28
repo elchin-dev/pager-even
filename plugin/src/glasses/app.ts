@@ -2516,6 +2516,18 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
           scheduleHomeRefresh(true)
           return
         }
+        if (screen === 'inbox' || screen === 'inbox-error') {
+          lastInboxSignature = ''
+          void refreshInboxNow(undefined, true)
+          return
+        }
+        if (
+          (screen === 'card' || screen === 'card-full' || screen === 'transcript-pages') &&
+          activeCard
+        ) {
+          void refreshActiveCardInPlace().catch(() => returnToInbox())
+          return
+        }
         if (
           (scope === 'all' || scope === 'calendar') &&
           (screen === 'meetings' || screen === 'meeting-brief' || screen === 'meeting-card')
@@ -2625,6 +2637,10 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     } catch (err) {
       if (err instanceof UnauthorizedError) {
         await handleUnauthorized()
+      } else if (err instanceof Error && (err.message.includes('404') || err.message.includes('not_found'))) {
+        isActionInFlight = false
+        await returnToInbox()
+        return
       } else {
         console.warn('[card] live refresh failed:', err instanceof Error ? err.message : err)
       }

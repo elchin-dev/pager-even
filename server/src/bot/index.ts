@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm'
 import { Api, Bot, type BotConfig, type Context } from 'grammy'
 import type { BusinessConnection, Update, User } from 'grammy/types'
 import { getProviderForUser, type LlmProvider } from '../ai/provider.js'
@@ -38,6 +38,7 @@ export const ALLOWED_WEBHOOK_UPDATES: ReadonlyArray<Exclude<keyof Update, 'updat
   'business_connection',
   'business_message',
   'edited_business_message',
+  'deleted_business_messages',
   'my_chat_member',
   'chat_join_request',
 ]
@@ -47,6 +48,7 @@ export const BOT_COMMANDS = [
   { command: 'notes', description: 'Заметки и привязка к встречам' },
   { command: 'google', description: 'Подключить или отключить Google Calendar' },
   { command: 'channels', description: 'Каналы для дайджеста' },
+  { command: 'clear', description: 'Очистить все чаты на очках' },
   { command: 'settings', description: 'Статус и управление' },
   { command: 'unpair', description: 'Отвязать очки' },
 ]
@@ -643,6 +645,39 @@ export function createBot(
       canReply: extractCanReply(conn),
       isEnabled: conn.is_enabled,
     })
+  })
+
+  bot.on('deleted_business_messages', async (ctx) => {
+    const deleted = ctx.deletedBusinessMessages
+    if (!deleted || deleted.message_ids.length === 0) return
+
+    const owner = db
+      .select()
+      .from(users)
+      .where(eq(users.businessConnectionId, deleted.business_connection_id))
+      .get()
+    if (!owner) return
+
+    const result = db
+      .delete(messages)
+      .where(
+        and(
+          eq(messages.userId, owner.id),
+          eq(messages.chatId, deleted.chat.id),
+          inArray(messages.tgMessageId, deleted.message_ids),
+        ),
+      )
+      .run()
+
+    if (result.changes > 0) {
+      publishUserEvent(owner.id, { type: 'sync', scope: 'all' })
+      logger.info('business_messages_deleted', {
+        updateId: ctx.update.update_id,
+        userId: owner.id,
+        chatId: deleted.chat.id,
+        deletedCount: result.changes,
+      })
+    }
   })
 
   bot.on('business_message', async (ctx) => {

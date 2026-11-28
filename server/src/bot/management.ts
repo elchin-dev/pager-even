@@ -302,7 +302,7 @@ export function buildCalendarView(
 export function buildSettingsView(
   db: AppDb,
   userId: number,
-  options?: { confirmUnpair?: boolean; banner?: string },
+  options?: { confirmUnpair?: boolean; confirmClearChats?: boolean; banner?: string },
 ): BotView {
   const user = db.select().from(users).where(eq(users.id, userId)).get()
   const activeDevices = db
@@ -358,6 +358,9 @@ export function buildSettingsView(
   if (options?.confirmUnpair) {
     lines.push('', bt(lang, 'Отвязать все очки и сбросить подключение?', 'Unpair all glasses and reset connection?'))
   }
+  if (options?.confirmClearChats) {
+    lines.push('', bt(lang, 'Удалить все сохранённые чаты и сообщения с очков?', 'Delete all saved chats and messages from glasses?'))
+  }
 
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = options?.confirmUnpair
     ? [
@@ -367,21 +370,32 @@ export function buildSettingsView(
         ],
         [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
       ]
-    : [
-        [
-          activeDevices.length > 0
-            ? { text: bt(lang, 'Отвязать очки', 'Unpair Glasses'), callback_data: 'st:glasses:unpair_ask' }
-            : { text: bt(lang, 'Подключить очки', 'Connect Glasses'), callback_data: 'st:glasses:pair' },
-          { text: bt(lang, 'Обновить статус', 'Refresh'), callback_data: 'menu:devices' },
-        ],
-        [
-          {
-            text: lang === 'en' ? 'Language: EN -> RU' : 'Язык: RU -> EN',
-            callback_data: 'menu:lang:devices',
-          },
-          { text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' },
-        ],
-      ]
+    : options?.confirmClearChats
+      ? [
+          [
+            { text: bt(lang, 'Да, очистить чаты', 'Yes, clear chats'), callback_data: 'st:chats:clear' },
+            { text: bt(lang, 'Отмена', 'Cancel'), callback_data: 'menu:devices' },
+          ],
+          [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
+        ]
+      : [
+          [
+            activeDevices.length > 0
+              ? { text: bt(lang, 'Отвязать очки', 'Unpair Glasses'), callback_data: 'st:glasses:unpair_ask' }
+              : { text: bt(lang, 'Подключить очки', 'Connect Glasses'), callback_data: 'st:glasses:pair' },
+            { text: bt(lang, 'Обновить статус', 'Refresh'), callback_data: 'menu:devices' },
+          ],
+          ...(uniqueChats > 0
+            ? [[{ text: bt(lang, 'Очистить чаты', 'Clear Chats'), callback_data: 'st:chats:clear_ask' }]]
+            : []),
+          [
+            {
+              text: lang === 'en' ? 'Language: EN -> RU' : 'Язык: RU -> EN',
+              callback_data: 'menu:lang:devices',
+            },
+            { text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' },
+          ],
+        ]
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
@@ -790,6 +804,12 @@ export function registerBotManagement(params: {
     await sendCleanMenuView(ctx, buildSettingsView(db, user.id))
   })
 
+  bot.command('clear', async (ctx) => {
+    if (!ctx.from) return
+    const user = upsertTgUserLocal(db, ctx.from)
+    await sendCleanMenuView(ctx, buildSettingsView(db, user.id, { confirmClearChats: true }))
+  })
+
   bot.command('notes', async (ctx) => {
     if (!ctx.from) return
     const user = upsertTgUserLocal(db, ctx.from)
@@ -1051,6 +1071,21 @@ export function registerBotManagement(params: {
           inline_keyboard: [[{ text: bt(lang, '« Назад к статусу', '« Back to Status'), callback_data: 'menu:devices' }]],
         },
       })
+      return
+    }
+
+    if (data === 'st:chats:clear_ask') {
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, buildSettingsView(db, user.id, { confirmClearChats: true }))
+      return
+    }
+
+    if (data === 'st:chats:clear') {
+      db.delete(messages).where(eq(messages.userId, user.id)).run()
+      publishUserEvent(user.id, { type: 'sync', scope: 'all' })
+      const msg = bt(lang, 'Все чаты очищены ✓', 'All chats cleared ✓')
+      await ctx.answerCallbackQuery({ text: msg })
+      await editOrReplyView(ctx, buildSettingsView(db, user.id, { banner: msg }))
       return
     }
 

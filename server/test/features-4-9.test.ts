@@ -1183,3 +1183,100 @@ test('Meeting localization (EN) and no duplicate suggestCreateMeeting after meet
     sqlite.close()
   }
 })
+
+test('deleted_business_messages removes message from DB and st:chats:clear clears all user chats', async () => {
+  const { sqlite, db } = createDb(':memory:')
+  runMigrations(db)
+
+  try {
+    const nowMs = Date.now()
+    db.insert(users)
+      .values({
+        id: 1,
+        tgUserId: 1001,
+        tgName: 'Owner',
+        businessConnectionId: 'bc_del_1',
+        canReply: true,
+        isEnabled: true,
+        tz: 'Asia/Tashkent',
+        createdAt: nowMs,
+      })
+      .run()
+
+    db.insert(messages)
+      .values([
+        {
+          userId: 1,
+          chatId: 7001,
+          tgMessageId: 101,
+          fromTgUserId: 7001,
+          fromName: 'Bob',
+          businessConnectionId: 'bc_del_1',
+          isFromOwner: false,
+          text: 'Hello 1',
+          receivedAt: nowMs,
+          status: 'new',
+          expiresAt: nowMs + 48 * 3600_000,
+        },
+        {
+          userId: 1,
+          chatId: 7002,
+          tgMessageId: 102,
+          fromTgUserId: 7002,
+          fromName: 'Alice',
+          businessConnectionId: 'bc_del_1',
+          isFromOwner: false,
+          text: 'Hello 2',
+          receivedAt: nowMs,
+          status: 'new',
+          expiresAt: nowMs + 48 * 3600_000,
+        },
+      ])
+      .run()
+
+    const bot = createBot('123456:TEST', { db, botConfig: { botInfo: TEST_BOT_INFO } })
+    bot.api.config.use(async () => ({ ok: true, result: true }) as never)
+    const events: UserEvent[] = []
+    const unsub = subscribeUserEvents(1, (ev) => events.push(ev))
+
+    try {
+      await bot.handleUpdate({
+        update_id: 9901,
+        deleted_business_messages: {
+          business_connection_id: 'bc_del_1',
+          chat: { id: 7001, type: 'private', first_name: 'Bob' },
+          message_ids: [101],
+        },
+      })
+
+      const afterDelete = db.select().from(messages).where(eq(messages.userId, 1)).all()
+      assert.equal(afterDelete.length, 1)
+      assert.equal(afterDelete[0]!.chatId, 7002)
+      assert.ok(events.some((e) => e.type === 'sync'))
+
+      // Clear all chats via callback
+      await bot.handleUpdate({
+        update_id: 9902,
+        callback_query: {
+          id: 'cb_clear_1',
+          from: { id: 1001, is_bot: false, first_name: 'Owner' },
+          chat_instance: 'ci_1',
+          data: 'st:chats:clear',
+          message: {
+            message_id: 50,
+            date: Math.floor(nowMs / 1000),
+            chat: { id: 1001, type: 'private', first_name: 'Owner' },
+            text: 'Settings',
+          },
+        },
+      })
+
+      const afterClear = db.select().from(messages).where(eq(messages.userId, 1)).all()
+      assert.equal(afterClear.length, 0)
+    } finally {
+      unsub()
+    }
+  } finally {
+    sqlite.close()
+  }
+})
