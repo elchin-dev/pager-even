@@ -2773,8 +2773,18 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     if (disposed || !activeCard || isActionInFlight) return
     isActionInFlight = true
     const cardId = activeCard.id
+    const chatId = activeCard.chatId
     try {
       await skipMessage(bridge, cardId)
+      inboxItems = inboxItems.filter((it) => it.chatId !== chatId)
+      lastInboxSignature = ''
+      lastInboxRebuildAt = 0
+      if (homeData && homeData.messages.total > 0) {
+        homeData = {
+          ...homeData,
+          messages: { ...homeData.messages, total: Math.max(0, homeData.messages.total - 1) },
+        }
+      }
       await returnToInbox()
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -3967,8 +3977,13 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         if (event.listEvent?.currentSelectItemIndex !== undefined) {
           cardDraftIndex = event.listEvent.currentSelectItemIndex
         }
+        const itemName = event.listEvent?.currentSelectItemName
         const draftsCount = Math.min(4, activeCard.drafts.length)
-        if (cardDraftIndex >= draftsCount) {
+        if (
+          cardDraftIndex >= draftsCount ||
+          itemName === 'Пропустить' ||
+          itemName === 'Skip'
+        ) {
           void skipActiveCard()
           return
         }
