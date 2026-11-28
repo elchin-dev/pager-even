@@ -3,6 +3,7 @@ import test from 'node:test'
 import { eq } from 'drizzle-orm'
 import type { UserFromGetMe } from 'grammy/types'
 import type { LlmProvider } from '../src/ai/provider.js'
+import { buildTriageUserPrompt } from '../src/ai/triage.js'
 import { createApp } from '../src/app.js'
 import { createBot } from '../src/bot/index.js'
 import {
@@ -1325,6 +1326,16 @@ test('findRelevantNotes matches food/preference notes for dinner questions', () 
     )
     assert.equal(matched.length, 1)
     assert.match(matched[0]!.text, /куриный суп/i)
+
+    const prompt = buildTriageUserPrompt({
+      fromName: 'Мама',
+      text: 'Что приготовить на ужин?',
+      recentMessages: [],
+      tz: 'Asia/Tashkent',
+      relevantNotes: matched,
+    })
+    assert.match(prompt, /Tone of voice:.*Мама/)
+    assert.match(prompt, /куриный суп/i)
   } finally {
     sqlite.close()
   }

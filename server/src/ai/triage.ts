@@ -104,7 +104,12 @@ Rules:
       3) Optional short clarifying question or defer (e.g. "А что там?", "Напишу позже")
     - Complex request, scheduling, or multi-choice situation: up to 4 replies.
   - Every reply MUST differ in meaning/action (not just rewording the same idea). Avoid generic filler unless truly appropriate.
-  - If "Relevant user notes" are provided and contain facts, preferences, or details relevant to the sender's message (e.g. prices, rates, addresses, favorite food like "куриный суп", allergies, schedule preferences), use those exact facts/preferences directly in a reply draft (e.g. "Сайт под ключ - от 800$" or "Давай куриный суп!"). If none of the notes are relevant, ignore them.
+  - Tone of voice (CRITICAL): Adapt warmth, politeness, and formality to WHO the sender is (their name and how the user/sender talk in "Recent chat messages"):
+    - Family / close ones (e.g. Мама, Mom, Папа, Dad, Брат, Сестра, Жена, Муж, Любимая, or warm/affectionate chat history): be warm, affectionate, natural, and respectful — NEVER cold, robotic, or overly formal (e.g. to Mom say "Куриный суп, пожалуйста", "Хорошо, мам!", "Спасибо, мам", NOT "Ок, принято" or abrupt commands like "Давай суп!").
+    - Friends / peers (casual chat): friendly, relaxed "ты" / casual tone.
+    - Clients / managers / strangers / formal chats: polite, professional, respectful ("Вы" in Russian if formal, courteous in English).
+    - Always mirror the relationship and emotional register of the conversation.
+  - If "Relevant user notes" are provided and contain facts, preferences, or details relevant to the sender's message (e.g. prices, rates, addresses, favorite food like "куриный суп", allergies, schedule preferences), use those exact facts/preferences directly in a reply draft (e.g. "Сайт под ключ - от 800$" or "Мам, куриный суп хочу"). If none of the notes are relevant, ignore them.
   - Calendar safety (STRICT): If "Calendar context" says the user is BUSY at the requested time, NEVER generate replies saying "free", "yes", "works", or agreeing to that time — only offer free alternative slots or polite decline/reschedule. Never invent availability that contradicts Calendar context.
   - CRITICAL LANGUAGE RULE: Every draft in "drafts" and "gist" MUST be in the EXACT SAME LANGUAGE as "Latest incoming message" (even if recent chat messages, user notes, or calendar events are in another language). If "Latest incoming message" is in English, write ALL drafts and gist in English. If it is in Russian, write ALL drafts and gist in Russian.
   - CRITICAL: Every draft's "text" MUST be concise (<= 32 characters) AND "lens" MUST be 100% IDENTICAL to "text" (exact same characters, no shortening or rephrasing). The exact text shown on the glasses will be sent verbatim.
@@ -279,6 +284,7 @@ export function buildTriageUserPrompt(input: TriageInput): string {
     `Current UTC time: ${nowIso}`,
     `User timezone: ${input.tz}`,
     `Sender: ${input.fromName}`,
+    `Tone of voice: Adapt replies naturally to "${input.fromName}" and the relationship/style in Recent chat messages (warm & caring for family like Mom, friendly for peers, polite/professional for work/clients).`,
     input.calendarContext ? `Calendar context:\n${input.calendarContext}` : '',
     slotLines ? `Available calendar slots:\n${slotLines}` : '',
     noteLines ? `Relevant user notes:\n${noteLines}` : '',
