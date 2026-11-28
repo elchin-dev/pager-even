@@ -348,8 +348,8 @@ export function buildNotesListView(db: AppDb, userId: number): BotView {
     }
   }
 
-  const lines = ['Мои заметки (нажмите на заметку для действий):', '']
-  const keyboard: Array<Array<{ text: string; callback_data: string }>> = []
+  const lines = ['Мои заметки (выберите номер для действий):', '']
+  const numberButtons: Array<{ text: string; callback_data: string }> = []
 
   // Keep total message comfortably inside Telegram's 4096-char limit while showing full text
   let charBudget = 3400
@@ -366,9 +366,13 @@ export function buildNotesListView(db: AppDb, userId: number): BotView {
     charBudget = Math.max(80, charBudget - entry.length - 2)
     lines.push(entry)
 
-    const btnLabel = `${num}. ${toOriginalLens(cleanBody, 24)}`
-    keyboard.push([{ text: btnLabel, callback_data: `nt:view:${n.id}` }])
+    numberButtons.push({ text: String(num), callback_data: `nt:view:${n.id}` })
   })
+
+  const keyboard: Array<Array<{ text: string; callback_data: string }>> = []
+  for (let i = 0; i < numberButtons.length; i += 5) {
+    keyboard.push(numberButtons.slice(i, i + 5))
+  }
 
   keyboard.push([
     { text: '+ Новая заметка', callback_data: 'nt:new' },
