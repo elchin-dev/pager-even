@@ -1652,7 +1652,6 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
       if (homeSelectedIndex >= actions.length) {
         homeSelectedIndex = 0
       }
-      lastInboxRebuildAt = Date.now()
       renderPhoneInbox(data.messages.total)
       if (shouldRebuild) {
         lastHomeSignature = nextSig
@@ -1663,6 +1662,21 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
           lastHomeSignature = ''
           console.warn('[home] rebuildPageContainer returned false')
         }
+      }
+      if (data.messages.total > 0 && inboxItems.length === 0) {
+        void fetchInbox(bridge)
+          .then((prefetchedInbox) => {
+            if (disposed || screen !== 'home') return
+            feedMode = prefetchedInbox.mode
+            inboxCounts = prefetchedInbox.counts
+            inboxItems = prefetchedInbox.items
+            lastInboxRebuildAt = Date.now()
+          })
+          .catch(() => {})
+      } else if (data.messages.total === 0) {
+        inboxItems = []
+        inboxCounts = { urgent: 0, all: 0 }
+        lastInboxSignature = ''
       }
     } catch (err) {
       lastHomeSignature = ''
@@ -2494,6 +2508,8 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     stopSse = subscribeInboxStream(bridge, {
       onInbox: (evt) => {
         if (screen === 'home' || screen === 'home-error') {
+          lastInboxSignature = ''
+          lastInboxRebuildAt = 0
           scheduleHomeRefresh(false)
           return
         }
@@ -2581,7 +2597,10 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     activeCard = null
     cardDraftIndex = 0
     screen = 'inbox'
-    if (lastInboxRebuildAt > 0) {
+    const homeTotal = homeData?.messages.total ?? 0
+    const canUseCache =
+      lastInboxRebuildAt > 0 && (inboxItems.length > 0 || homeTotal === 0)
+    if (canUseCache) {
       // Show cached inbox immediately on tap, then refresh in background if changed
       renderPhoneInbox(inboxItems.length)
       await bridge.rebuildPageContainer(
