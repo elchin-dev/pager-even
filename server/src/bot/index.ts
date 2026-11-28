@@ -27,7 +27,7 @@ import { evaluateProposedMeeting } from '../lib/schedule-conflict.js'
 import { invalidateHomeCalendarCache } from '../routes/home.js'
 import { getUserSettings } from '../routes/settings.js'
 import { transcodeMediaToWav16k, type TranscodeMediaToWavFn } from '../voice/transcode.js'
-import { buildCalendarView, buildStartView, registerBotManagement, sendCleanMenuView } from './management.js'
+import { buildCalendarView, buildStartView, bt, getBotLang, registerBotManagement, sendCleanMenuView } from './management.js'
 
 const MAX_INCOMING_MEDIA_BYTES = 20 * 1024 * 1024
 const MAX_INCOMING_MEDIA_DURATION_SEC = 5 * 60
@@ -344,7 +344,8 @@ export function createBot(
       revokedCount: revokeRes.changes,
     })
 
-    await ctx.reply('Все устройства отвязаны ✓')
+    const lang = getBotLang(db, user.id)
+    await ctx.reply(bt(lang, 'Все устройства отвязаны ✓', 'All devices unpaired ✓'))
   })
 
   bot.command('google', async (ctx) => {
@@ -352,6 +353,7 @@ export function createBot(
     if (!from) return
 
     const user = upsertTgUser(db, from)
+    const lang = getBotLang(db, user.id)
     const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, user.id)).get()
     if (gAcc) {
       await sendCleanMenuView(ctx, buildCalendarView(db, user.id))
@@ -378,7 +380,11 @@ export function createBot(
     })
 
     await ctx.reply(
-      `Откройте ссылку в обычном браузере, чтобы подключить Google Calendar (действует 10 минут):\n${url}`,
+      bt(
+        lang,
+        `Откройте ссылку в обычном браузере, чтобы подключить Google Calendar (действует 10 минут):\n${url}`,
+        `Open this link in your browser to connect Google Calendar (valid for 10 minutes):\n${url}`,
+      ),
       { link_preview_options: { is_disabled: true } },
     )
   })

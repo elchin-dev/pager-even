@@ -14,6 +14,7 @@ import {
 } from '../lib/google-calendar.js'
 import { logger } from '../lib/logger.js'
 import { invalidateHomeCalendarCache } from './home.js'
+import { getUserSettings } from './settings.js'
 
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000
 
@@ -268,14 +269,18 @@ export function createGoogleAuthRouter(options?: GoogleAuthRouterOptions): Hono 
       if (options?.notifyTelegramConnected) {
         await options.notifyTelegramConnected(connectedUser.tgUserId, email ?? null).catch(() => {})
       } else if (botToken) {
-        const msgText = `Google Calendar успешно подключён ✓${email ? ` (${email})` : ''}`
+        const lang = getUserSettings(db, stateEntry.userId).uiLang
+        const msgText =
+          lang === 'en'
+            ? `Google Calendar connected ✓${email ? ` (${email})` : ''}`
+            : `Google Calendar успешно подключён ✓${email ? ` (${email})` : ''}`
         await new Api(botToken)
           .sendMessage(connectedUser.tgUserId, msgText, {
             reply_markup: {
               inline_keyboard: [
                 [
-                  { text: 'Календарь', callback_data: 'menu:calendar' },
-                  { text: 'Главное меню', callback_data: 'menu:home' },
+                  { text: lang === 'en' ? 'Calendar' : 'Календарь', callback_data: 'menu:calendar' },
+                  { text: lang === 'en' ? 'Main Menu' : 'Главное меню', callback_data: 'menu:home' },
                 ],
               ],
             },

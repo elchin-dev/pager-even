@@ -33,6 +33,15 @@ import { analyzeNoteText, cleanVoiceNoteTranscript, pruneEndedMeetingNotes } fro
 import { toOriginalLens } from '../lib/translit.js'
 import type { TranscodeMediaToWavFn } from '../voice/transcode.js'
 import { invalidateHomeCalendarCache } from '../routes/home.js'
+import { getUserSettings, patchUserSettings, type UiLang } from '../routes/settings.js'
+
+export function getBotLang(db: AppDb, userId: number): UiLang {
+  return getUserSettings(db, userId).uiLang
+}
+
+export function bt(lang: UiLang, ru: string, en: string): string {
+  return lang === 'en' ? en : ru
+}
 
 const LINK_TOKEN_TTL_MS = 10 * 60 * 1000
 
@@ -181,13 +190,26 @@ export function buildStartView(
   const glassesOk = activeDevices.length > 0
   const bizOk = Boolean(user?.businessConnectionId && user.isEnabled)
   const calOk = Boolean(gAcc)
+  const lang = getBotLang(db, userId)
 
   const lines = [
-    'Pager · Главное меню',
+    bt(lang, 'Pager · Главное меню', 'Pager · Main Menu'),
     '',
-    `Очки: ${glassesOk ? `подключены (${activeDevices.length})` : 'не подключены'} · Business: ${bizOk ? 'вкл' : 'выкл'}`,
-    `Google Calendar: ${calOk ? (gAcc?.email ?? 'подключён') : 'не подключён'}`,
-    `Заметки: ${notesCount} · Каналы: ${channelsCount}`,
+    bt(
+      lang,
+      `Очки: ${glassesOk ? `подключены (${activeDevices.length})` : 'не подключены'} · Business: ${bizOk ? 'вкл' : 'выкл'}`,
+      `Glasses: ${glassesOk ? `connected (${activeDevices.length})` : 'not connected'} · Business: ${bizOk ? 'on' : 'off'}`,
+    ),
+    bt(
+      lang,
+      `Google Calendar: ${calOk ? (gAcc?.email ?? 'подключён') : 'не подключён'}`,
+      `Google Calendar: ${calOk ? (gAcc?.email ?? 'connected') : 'not connected'}`,
+    ),
+    bt(
+      lang,
+      `Заметки: ${notesCount} · Каналы: ${channelsCount}`,
+      `Notes: ${notesCount} · Channels: ${channelsCount}`,
+    ),
   ]
 
   return {
@@ -195,12 +217,18 @@ export function buildStartView(
     replyMarkup: {
       inline_keyboard: [
         [
-          { text: `Заметки (${notesCount})`, callback_data: 'menu:notes' },
-          { text: `Каналы (${channelsCount})`, callback_data: 'menu:channels' },
+          { text: bt(lang, `Заметки (${notesCount})`, `Notes (${notesCount})`), callback_data: 'menu:notes' },
+          { text: bt(lang, `Каналы (${channelsCount})`, `Channels (${channelsCount})`), callback_data: 'menu:channels' },
         ],
         [
           { text: 'Google Calendar', callback_data: 'menu:calendar' },
-          { text: 'Очки и статус', callback_data: 'menu:devices' },
+          { text: bt(lang, 'Очки и статус', 'Glasses & Status'), callback_data: 'menu:devices' },
+        ],
+        [
+          {
+            text: lang === 'en' ? 'Language: EN -> RU' : 'Язык: RU -> EN',
+            callback_data: 'menu:lang',
+          },
         ],
       ],
     },
@@ -213,35 +241,59 @@ export function buildCalendarView(
   banner?: string,
 ): BotView {
   const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, userId)).get()
+  const lang = getBotLang(db, userId)
   const lines: string[] = []
   if (banner) {
     lines.push(banner, '')
   }
-  lines.push('Google Calendar')
-  lines.push('')
+  lines.push('Google Calendar', '')
   if (gAcc) {
-    lines.push(`Статус: подключён (${gAcc.email ?? 'аккаунт'})`)
+    lines.push(
+      bt(
+        lang,
+        `Статус: подключён (${gAcc.email ?? 'аккаунт'})`,
+        `Status: connected (${gAcc.email ?? 'account'})`,
+      ),
+    )
     if (!hasCalendarWriteScope(gAcc.scope)) {
-      lines.push('Доступ: только чтение — нажмите «Переподключить» для записи.')
+      lines.push(
+        bt(
+          lang,
+          'Доступ: только чтение — нажмите «Переподключить» для записи.',
+          'Access: read-only — tap Reconnect to enable event creation.',
+        ),
+      )
     } else {
-      lines.push('Доступ: чтение и создание/перенос встреч.')
+      lines.push(
+        bt(
+          lang,
+          'Доступ: чтение и создание/перенос встреч.',
+          'Access: read & write (create/reschedule meetings).',
+        ),
+      )
     }
   } else {
-    lines.push('Статус: не подключён')
-    lines.push('Без календаря раздел «Встречи» и привязка заметок ко встречам на очках недоступны.')
+    lines.push(bt(lang, 'Статус: не подключён', 'Status: not connected'))
+    lines.push(
+      bt(
+        lang,
+        'Без календаря раздел «Встречи» и привязка заметок ко встречам на очках недоступны.',
+        'Without Calendar, Meetings and meeting-linked notes on glasses are unavailable.',
+      ),
+    )
   }
 
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = gAcc
     ? [
         [
-          { text: 'Отключить календарь', callback_data: 'st:google:disconnect' },
-          { text: 'Переподключить', callback_data: 'st:google:connect' },
+          { text: bt(lang, 'Отключить календарь', 'Disconnect Calendar'), callback_data: 'st:google:disconnect' },
+          { text: bt(lang, 'Переподключить', 'Reconnect'), callback_data: 'st:google:connect' },
         ],
-        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+        [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
       ]
     : [
-        [{ text: 'Подключить Google Calendar', callback_data: 'st:google:connect' }],
-        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+        [{ text: bt(lang, 'Подключить Google Calendar', 'Connect Google Calendar'), callback_data: 'st:google:connect' }],
+        [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
       ]
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
@@ -265,61 +317,70 @@ export function buildSettingsView(
     .all()
   const uniqueChats = new Set(chatIds.map((r) => r.chatId)).size
   const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, userId)).get()
+  const lang = getBotLang(db, userId)
 
   const glassesLine =
     activeDevices.length > 0
-      ? `Очки: подключены (${activeDevices.length})`
-      : 'Очки: не подключены'
+      ? bt(lang, `Очки: подключены (${activeDevices.length})`, `Glasses: connected (${activeDevices.length})`)
+      : bt(lang, 'Очки: не подключены', 'Glasses: not connected')
   const bizLine =
     user?.businessConnectionId && user.isEnabled
-      ? `Telegram Business: включён (${uniqueChats} чатов)`
-      : 'Telegram Business: не подключён'
+      ? bt(lang, `Telegram Business: включён (${uniqueChats} чатов)`, `Telegram Business: enabled (${uniqueChats} chats)`)
+      : bt(lang, 'Telegram Business: не подключён', 'Telegram Business: not connected')
   const calLine = gAcc
-    ? `Google Calendar: ${gAcc.email ?? 'подключён'}`
-    : 'Google Calendar: не подключён'
+    ? bt(lang, `Google Calendar: ${gAcc.email ?? 'подключён'}`, `Google Calendar: ${gAcc.email ?? 'connected'}`)
+    : bt(lang, 'Google Calendar: не подключён', 'Google Calendar: not connected')
 
   const lines: string[] = []
   if (options?.banner) {
     lines.push(options.banner, '')
   }
-  lines.push(
-    'Очки и подключение',
-    '',
-    glassesLine,
-    bizLine,
-    calLine,
-  )
+  lines.push(bt(lang, 'Очки и подключение', 'Glasses & Status'), '', glassesLine, bizLine, calLine)
   if (activeDevices.length === 0) {
     lines.push(
       '',
-      'Чтобы подключить очки: откройте Pager на очках и отправьте 6-значный код в этот чат.',
+      bt(
+        lang,
+        'Чтобы подключить очки: откройте Pager на очках и отправьте 6-значный код в этот чат.',
+        'To connect glasses: open Pager on G2 and send the 6-digit code to this chat.',
+      ),
     )
   }
   if (!user?.businessConnectionId || !user.isEnabled) {
     lines.push(
-      'Telegram Business: Профиль → Изменить → Автоматизация чатов / Chatbots → подключите бота.',
+      bt(
+        lang,
+        'Telegram Business: Профиль → Изменить → Автоматизация чатов / Chatbots → подключите бота.',
+        'Telegram Business: Settings → Telegram Business → Chatbots → connect this bot.',
+      ),
     )
   }
   if (options?.confirmUnpair) {
-    lines.push('', 'Отвязать все очки и сбросить подключение?')
+    lines.push('', bt(lang, 'Отвязать все очки и сбросить подключение?', 'Unpair all glasses and reset connection?'))
   }
 
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = options?.confirmUnpair
     ? [
         [
-          { text: 'Да, отвязать очки', callback_data: 'st:glasses:unpair' },
-          { text: 'Отмена', callback_data: 'menu:devices' },
+          { text: bt(lang, 'Да, отвязать очки', 'Yes, unpair'), callback_data: 'st:glasses:unpair' },
+          { text: bt(lang, 'Отмена', 'Cancel'), callback_data: 'menu:devices' },
         ],
-        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+        [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
       ]
     : [
         [
           activeDevices.length > 0
-            ? { text: 'Отвязать очки', callback_data: 'st:glasses:unpair_ask' }
-            : { text: 'Подключить очки', callback_data: 'st:glasses:pair' },
-          { text: 'Обновить статус', callback_data: 'menu:devices' },
+            ? { text: bt(lang, 'Отвязать очки', 'Unpair Glasses'), callback_data: 'st:glasses:unpair_ask' }
+            : { text: bt(lang, 'Подключить очки', 'Connect Glasses'), callback_data: 'st:glasses:pair' },
+          { text: bt(lang, 'Обновить статус', 'Refresh'), callback_data: 'menu:devices' },
         ],
-        [{ text: '« Главное меню', callback_data: 'menu:home' }],
+        [
+          {
+            text: lang === 'en' ? 'Language: EN -> RU' : 'Язык: RU -> EN',
+            callback_data: 'menu:lang:devices',
+          },
+          { text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' },
+        ],
       ]
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
@@ -328,6 +389,7 @@ export function buildSettingsView(
 export function buildNotesListView(db: AppDb, userId: number): BotView {
   const userRow = db.select({ tz: users.tz }).from(users).where(eq(users.id, userId)).get()
   const tz = resolveUserTimeZone(userRow?.tz)
+  const lang = getBotLang(db, userId)
   const rows = db
     .select()
     .from(notes)
@@ -338,17 +400,21 @@ export function buildNotesListView(db: AppDb, userId: number): BotView {
 
   if (rows.length === 0) {
     return {
-      text: 'Мои заметки\n\nЗаметок пока нет.\nНажмите «+ Новая заметка» или просто отправьте текст/голосовое сообщение боту.',
+      text: bt(
+        lang,
+        'Мои заметки\n\nЗаметок пока нет.\nНажмите «+ Новая заметка» или просто отправьте текст/голосовое сообщение боту.',
+        'My Notes\n\nNo notes yet.\nTap "+ New Note" or send any text or voice message to this chat.',
+      ),
       replyMarkup: {
         inline_keyboard: [
-          [{ text: '+ Новая заметка', callback_data: 'nt:new' }],
-          [{ text: '« Главное меню', callback_data: 'menu:home' }],
+          [{ text: bt(lang, '+ Новая заметка', '+ New Note'), callback_data: 'nt:new' }],
+          [{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }],
         ],
       },
     }
   }
 
-  const lines = ['Мои заметки (выберите номер для действий):', '']
+  const lines = [bt(lang, 'Мои заметки (выберите номер для действий):', 'My Notes (tap a number for actions):'), '']
   const numberButtons: Array<{ text: string; callback_data: string }> = []
 
   // Keep total message comfortably inside Telegram's 4096-char limit while showing full text
@@ -357,7 +423,9 @@ export function buildNotesListView(db: AppDb, userId: number): BotView {
     const num = idx + 1
     const meetTag = n.meetingTitle ? ` [${n.meetingTitle}]` : ''
     const remTag =
-      n.remindAt && !n.taskCompletedAt ? ` (напомн. ${formatTimeHHMM(n.remindAt, tz)})` : ''
+      n.remindAt && !n.taskCompletedAt
+        ? bt(lang, ` (напомн. ${formatTimeHHMM(n.remindAt, tz)})`, ` (remind ${formatTimeHHMM(n.remindAt, tz)})`)
+        : ''
     const cleanBody = n.text.replace(/\s+/g, ' ').trim()
     const allowed = Math.max(80, Math.min(cleanBody.length, charBudget))
     const displayed =
@@ -375,10 +443,10 @@ export function buildNotesListView(db: AppDb, userId: number): BotView {
   }
 
   keyboard.push([
-    { text: '+ Новая заметка', callback_data: 'nt:new' },
-    { text: 'Обновить', callback_data: 'menu:notes' },
+    { text: bt(lang, '+ Новая заметка', '+ New Note'), callback_data: 'nt:new' },
+    { text: bt(lang, 'Обновить', 'Refresh'), callback_data: 'menu:notes' },
   ])
-  keyboard.push([{ text: '« Главное меню', callback_data: 'menu:home' }])
+  keyboard.push([{ text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' }])
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
@@ -398,6 +466,7 @@ export function buildNoteDetailView(
 
   const userRow = db.select({ tz: users.tz }).from(users).where(eq(users.id, userId)).get()
   const tz = resolveUserTimeZone(userRow?.tz)
+  const lang = getBotLang(db, userId)
   const hasCalendar = Boolean(
     db.select({ userId: googleAccounts.userId }).from(googleAccounts).where(eq(googleAccounts.userId, userId)).get(),
   )
@@ -406,13 +475,19 @@ export function buildNoteDetailView(
   if (options?.banner) {
     lines.push(options.banner, '')
   }
-  lines.push('Заметка', '', n.text.slice(0, 3500), '')
-  lines.push(`Встреча: ${n.meetingTitle ? n.meetingTitle : 'не привязана'}`)
+  lines.push(bt(lang, 'Заметка', 'Note'), '', n.text.slice(0, 3500), '')
+  lines.push(
+    bt(
+      lang,
+      `Встреча: ${n.meetingTitle ? n.meetingTitle : 'не привязана'}`,
+      `Meeting: ${n.meetingTitle ? n.meetingTitle : 'not linked'}`,
+    ),
+  )
   if (n.remindAt && !n.taskCompletedAt) {
-    lines.push(`Напоминание: ${formatTimeHHMM(n.remindAt, tz)}`)
+    lines.push(bt(lang, `Напоминание: ${formatTimeHHMM(n.remindAt, tz)}`, `Reminder: ${formatTimeHHMM(n.remindAt, tz)}`))
   }
   if (options?.confirmDelete) {
-    lines.push('', 'Точно удалить эту заметку?')
+    lines.push('', bt(lang, 'Точно удалить эту заметку?', 'Delete this note?'))
   }
 
   if (options?.confirmDelete) {
@@ -421,8 +496,8 @@ export function buildNoteDetailView(
       replyMarkup: {
         inline_keyboard: [
           [
-            { text: 'Да, удалить', callback_data: `nt:del:${n.id}` },
-            { text: 'Отмена', callback_data: `nt:view:${n.id}` },
+            { text: bt(lang, 'Да, удалить', 'Yes, delete'), callback_data: `nt:del:${n.id}` },
+            { text: bt(lang, 'Отмена', 'Cancel'), callback_data: `nt:view:${n.id}` },
           ],
         ],
       },
@@ -431,11 +506,13 @@ export function buildNoteDetailView(
 
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
     [
-      { text: 'Изменить текст', callback_data: `nt:edit:${n.id}` },
+      { text: bt(lang, 'Изменить текст', 'Edit text'), callback_data: `nt:edit:${n.id}` },
       ...(hasCalendar
         ? [
             {
-              text: n.meetingEventId ? 'Сменить встречу' : 'Привязать к встрече',
+              text: n.meetingEventId
+                ? bt(lang, 'Сменить встречу', 'Change meeting')
+                : bt(lang, 'Привязать к встрече', 'Link to meeting'),
               callback_data: `nt:pickm:${n.id}`,
             },
           ]
@@ -445,20 +522,21 @@ export function buildNoteDetailView(
 
   const secondRow: Array<{ text: string; callback_data: string }> = []
   if (n.meetingEventId) {
-    secondRow.push({ text: 'Отвязать от встречи', callback_data: `nt:unm:${n.id}` })
+    secondRow.push({ text: bt(lang, 'Отвязать от встречи', 'Unlink meeting'), callback_data: `nt:unm:${n.id}` })
   }
-  secondRow.push({ text: 'Удалить', callback_data: `nt:delask:${n.id}` })
+  secondRow.push({ text: bt(lang, 'Удалить', 'Delete'), callback_data: `nt:delask:${n.id}` })
   keyboard.push(secondRow)
 
   keyboard.push([
-    { text: '« К заметкам', callback_data: 'menu:notes' },
-    { text: '« Главное меню', callback_data: 'menu:home' },
+    { text: bt(lang, '« К заметкам', '« Notes'), callback_data: 'menu:notes' },
+    { text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' },
   ])
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
 
 export function buildChannelsView(db: AppDb, userId: number): BotView {
+  const lang = getBotLang(db, userId)
   const rows = db
     .select()
     .from(channels)
@@ -466,20 +544,31 @@ export function buildChannelsView(db: AppDb, userId: number): BotView {
     .orderBy(desc(channels.createdAt), desc(channels.id))
     .all()
 
-  const lines = [`Дайджест каналов (${rows.length}/${MAX_CHANNELS_PER_USER}):`, '']
+  const lines = [
+    bt(
+      lang,
+      `Дайджест каналов (${rows.length}/${MAX_CHANNELS_PER_USER}):`,
+      `Channel Digest (${rows.length}/${MAX_CHANNELS_PER_USER}):`,
+    ),
+    '',
+  ]
   const keyboard: Array<Array<{ text: string; callback_data: string }>> = []
 
   if (rows.length === 0) {
     lines.push(
-      'Подписок пока нет.',
-      'Нажмите «+ Добавить канал», пришлите ссылку t.me/<канал> или перешлите пост из публичного канала.',
+      bt(lang, 'Подписок пока нет.', 'No channel subscriptions yet.'),
+      bt(
+        lang,
+        'Нажмите «+ Добавить канал», пришлите ссылку t.me/<канал> или перешлите пост из публичного канала.',
+        'Tap "+ Add Channel", send a t.me/<channel> link, or forward a post from a public channel.',
+      ),
     )
   } else {
     rows.forEach((ch, idx) => {
       lines.push(`${idx + 1}. ${ch.title} (@${ch.username})`)
       keyboard.push([
         {
-          text: `Убрать: ${toOriginalLens(ch.title, 20)}`,
+          text: bt(lang, `Убрать: ${toOriginalLens(ch.title, 20)}`, `Remove: ${toOriginalLens(ch.title, 20)}`),
           callback_data: `ch:del:${ch.id}`,
         },
       ])
@@ -487,8 +576,8 @@ export function buildChannelsView(db: AppDb, userId: number): BotView {
   }
 
   keyboard.push([
-    { text: '+ Добавить канал', callback_data: 'ch:add' },
-    { text: '« Главное меню', callback_data: 'menu:home' },
+    { text: bt(lang, '+ Добавить канал', '+ Add Channel'), callback_data: 'ch:add' },
+    { text: bt(lang, '« Главное меню', '« Main Menu'), callback_data: 'menu:home' },
   ])
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
 }
@@ -872,12 +961,25 @@ export function registerBotManagement(params: {
     }
 
     const user = upsertTgUserLocal(db, from)
+    const lang = getBotLang(db, user.id)
 
     // Menu navigation callbacks
     if (data === 'menu:home') {
       clearPendingState(from.id)
       await ctx.answerCallbackQuery()
       await editOrReplyView(ctx, buildStartView(db, user.id))
+      return
+    }
+    if (data === 'menu:lang' || data === 'menu:lang:devices') {
+      const nextLang: UiLang = lang === 'en' ? 'ru' : 'en'
+      patchUserSettings(db, user.id, { uiLang: nextLang })
+      publishUserEvent(user.id, { type: 'sync', scope: 'all' })
+      await ctx.answerCallbackQuery({
+        text: nextLang === 'en' ? 'Language: English ✓' : 'Язык: Русский ✓',
+      })
+      const nextView =
+        data === 'menu:lang:devices' ? buildSettingsView(db, user.id) : buildStartView(db, user.id)
+      await editOrReplyView(ctx, nextView)
       return
     }
     if (data === 'menu:notes') {
@@ -911,11 +1013,15 @@ export function registerBotManagement(params: {
       const url = issueGoogleLink(db, user.id, params.resolvePublicBaseUrl())
       await ctx.answerCallbackQuery()
       await editOrReplyView(ctx, {
-        text: 'Подключение Google Calendar\n\nНажмите кнопку ниже, чтобы разрешить доступ к календарю в браузере (ссылка действует 10 минут). После завершения вернитесь сюда.',
+        text: bt(
+          lang,
+          'Подключение Google Calendar\n\nНажмите кнопку ниже, чтобы разрешить доступ к календарю в браузере (ссылка действует 10 минут). После завершения вернитесь сюда.',
+          'Connect Google Calendar\n\nTap the button below to grant calendar access in your browser (link valid for 10 minutes), then return here.',
+        ),
         replyMarkup: {
           inline_keyboard: [
-            [{ text: 'Открыть Google Calendar', url }],
-            [{ text: '« Назад к календарю', callback_data: 'menu:calendar' }],
+            [{ text: bt(lang, 'Открыть Google Calendar', 'Open Google Calendar'), url }],
+            [{ text: bt(lang, '« Назад к календарю', '« Back to Calendar'), callback_data: 'menu:calendar' }],
           ],
         },
       })
@@ -926,8 +1032,9 @@ export function registerBotManagement(params: {
       db.delete(googleAccounts).where(eq(googleAccounts.userId, user.id)).run()
       invalidateHomeCalendarCache(user.id)
       publishUserEvent(user.id, { type: 'sync', scope: 'calendar' })
-      await ctx.answerCallbackQuery({ text: 'Google Calendar отключён ✓' })
-      await editOrReplyView(ctx, buildCalendarView(db, user.id, 'Google Calendar отключён ✓'))
+      const msg = bt(lang, 'Google Calendar отключён ✓', 'Google Calendar disconnected ✓')
+      await ctx.answerCallbackQuery({ text: msg })
+      await editOrReplyView(ctx, buildCalendarView(db, user.id, msg))
       return
     }
 
@@ -935,9 +1042,13 @@ export function registerBotManagement(params: {
       setPendingState(from.id, { kind: 'pair_glasses', expiresAt: Date.now() + 10 * 60_000 })
       await ctx.answerCallbackQuery()
       await editOrReplyView(ctx, {
-        text: 'Подключение очков\n\nОткройте приложение Pager на очках Even Realities G2 и отправьте сюда 6-значный код с экрана:',
+        text: bt(
+          lang,
+          'Подключение очков\n\nОткройте приложение Pager на очках Even Realities G2 и отправьте сюда 6-значный код с экрана:',
+          'Connect Glasses\n\nOpen Pager on your Even Realities G2 glasses and send the 6-digit pairing code to this chat:',
+        ),
         replyMarkup: {
-          inline_keyboard: [[{ text: '« Назад к статусу', callback_data: 'menu:devices' }]],
+          inline_keyboard: [[{ text: bt(lang, '« Назад к статусу', '« Back to Status'), callback_data: 'menu:devices' }]],
         },
       })
       return
@@ -958,8 +1069,9 @@ export function registerBotManagement(params: {
       db.delete(aiSettings).where(eq(aiSettings.userId, user.id)).run()
       invalidateHomeCalendarCache(user.id)
       publishUserEvent(user.id, { type: 'sync', scope: 'all' })
-      await ctx.answerCallbackQuery({ text: 'Очки отвязаны ✓' })
-      await editOrReplyView(ctx, buildSettingsView(db, user.id, { banner: 'Очки отвязаны ✓' }))
+      const msg = bt(lang, 'Очки отвязаны ✓', 'Glasses unpaired ✓')
+      await ctx.answerCallbackQuery({ text: msg })
+      await editOrReplyView(ctx, buildSettingsView(db, user.id, { banner: msg }))
       return
     }
 
@@ -973,9 +1085,13 @@ export function registerBotManagement(params: {
         clearPendingState(from.id)
         await ctx.answerCallbackQuery()
         await editOrReplyView(ctx, {
-          text: 'Новая заметка\n\nОтправьте в чат текст или голосовое сообщение — я очищу речь от лишних слов, поставлю напоминание и проверю привязку ко встрече.',
+          text: bt(
+            lang,
+            'Новая заметка\n\nОтправьте в чат текст или голосовое сообщение — я очищу речь от лишних слов, поставлю напоминание и проверю привязку ко встрече.',
+            'New Note\n\nSend a text or voice message to this chat — AI will clean up filler words, detect reminders, and check meeting links.',
+          ),
           replyMarkup: {
-            inline_keyboard: [[{ text: '« К заметкам', callback_data: 'menu:notes' }]],
+            inline_keyboard: [[{ text: bt(lang, '« К заметкам', '« Notes'), callback_data: 'menu:notes' }]],
           },
         })
         return
@@ -1008,7 +1124,7 @@ export function registerBotManagement(params: {
           .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
           .run()
         publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
-        await ctx.answerCallbackQuery({ text: 'Заметка удалена ✓' })
+        await ctx.answerCallbackQuery({ text: bt(lang, 'Заметка удалена ✓', 'Note deleted ✓') })
         await editOrReplyView(ctx, buildNotesListView(db, user.id))
         return
       }
@@ -1019,9 +1135,9 @@ export function registerBotManagement(params: {
           .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
           .run()
         publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
-        await ctx.answerCallbackQuery({ text: 'Сохранено без встречи' })
+        await ctx.answerCallbackQuery({ text: bt(lang, 'Сохранено без встречи', 'Saved without meeting') })
         const detail = buildNoteDetailView(db, user.id, noteId, {
-          banner: 'Привязка к встрече убрана ✓',
+          banner: bt(lang, 'Привязка к встрече убрана ✓', 'Meeting link removed ✓'),
         })
         if (detail) {
           await editOrReplyView(ctx, detail)
@@ -1037,9 +1153,13 @@ export function registerBotManagement(params: {
         })
         await ctx.answerCallbackQuery()
         await editOrReplyView(ctx, {
-          text: 'Редактирование заметки\n\nОтправьте в чат новый текст или голосовое сообщение:',
+          text: bt(
+            lang,
+            'Редактирование заметки\n\nОтправьте в чат новый текст или голосовое сообщение:',
+            'Edit Note\n\nSend a new text or voice message to this chat:',
+          ),
           replyMarkup: {
-            inline_keyboard: [[{ text: '« Отмена', callback_data: `nt:view:${noteId}` }]],
+            inline_keyboard: [[{ text: bt(lang, '« Отмена', '« Cancel'), callback_data: `nt:view:${noteId}` }]],
           },
         })
         return
@@ -1057,11 +1177,15 @@ export function registerBotManagement(params: {
           })
           if (!connected) {
             await editOrReplyView(ctx, {
-              text: 'Google Calendar не подключён.\nПодключите его в разделе календаря.',
+              text: bt(
+                lang,
+                'Google Calendar не подключён.\nПодключите его в разделе календаря.',
+                'Google Calendar is not connected.\nConnect it in the Calendar section.',
+              ),
               replyMarkup: {
                 inline_keyboard: [
-                  [{ text: 'Перейти к календарю', callback_data: 'menu:calendar' }],
-                  [{ text: '« Назад к заметке', callback_data: `nt:view:${noteId}` }],
+                  [{ text: bt(lang, 'Перейти к календарю', 'Go to Calendar'), callback_data: 'menu:calendar' }],
+                  [{ text: bt(lang, '« Назад к заметке', '« Back to Note'), callback_data: `nt:view:${noteId}` }],
                 ],
               },
             })
@@ -1069,9 +1193,9 @@ export function registerBotManagement(params: {
           }
           if (events.length === 0) {
             await editOrReplyView(ctx, {
-              text: 'Ближайших встреч в календаре не найдено.',
+              text: bt(lang, 'Ближайших встреч в календаре не найдено.', 'No upcoming meetings found.'),
               replyMarkup: {
-                inline_keyboard: [[{ text: '« Назад к заметке', callback_data: `nt:view:${noteId}` }]],
+                inline_keyboard: [[{ text: bt(lang, '« Назад к заметке', '« Back to Note'), callback_data: `nt:view:${noteId}` }]],
               },
             })
             return
@@ -1083,15 +1207,15 @@ export function registerBotManagement(params: {
             },
           ])
           kb.push([
-            { text: 'Без встречи', callback_data: `nt:unm:${noteId}` },
-            { text: '« Назад к заметке', callback_data: `nt:view:${noteId}` },
+            { text: bt(lang, 'Без встречи', 'No meeting'), callback_data: `nt:unm:${noteId}` },
+            { text: bt(lang, '« Назад к заметке', '« Back to Note'), callback_data: `nt:view:${noteId}` },
           ])
           await editOrReplyView(ctx, {
-            text: 'Выберите встречу для привязки заметки:',
+            text: bt(lang, 'Выберите встречу для привязки заметки:', 'Choose a meeting for this note:'),
             replyMarkup: { inline_keyboard: kb },
           })
         } catch {
-          await ctx.reply('Не удалось загрузить встречи из Google Calendar.')
+          await ctx.reply(bt(lang, 'Не удалось загрузить встречи из Google Calendar.', 'Failed to load meetings from Google Calendar.'))
         }
         return
       }
@@ -1118,9 +1242,9 @@ export function registerBotManagement(params: {
               .where(and(eq(notes.id, noteId), eq(notes.userId, user.id)))
               .run()
             publishUserEvent(user.id, { type: 'sync', scope: 'notes' })
-            await ctx.answerCallbackQuery({ text: `Привязано: ${label}` })
+            await ctx.answerCallbackQuery({ text: bt(lang, `Привязано: ${label}`, `Linked: ${label}`) })
             const detail = buildNoteDetailView(db, user.id, noteId, {
-              banner: `Привязано к «${label}» ✓`,
+              banner: bt(lang, `Привязано к «${label}» ✓`, `Linked to "${label}" ✓`),
             })
             if (detail) {
               await editOrReplyView(ctx, detail)
@@ -1130,7 +1254,7 @@ export function registerBotManagement(params: {
         } catch {
           // ignore
         }
-        await ctx.answerCallbackQuery({ text: 'Встреча не найдена' })
+        await ctx.answerCallbackQuery({ text: bt(lang, 'Встреча не найдена', 'Meeting not found') })
         return
       }
     }
@@ -1140,31 +1264,42 @@ export function registerBotManagement(params: {
       setPendingState(from.id, { kind: 'add_channel', expiresAt: Date.now() + 5 * 60_000 })
       await ctx.answerCallbackQuery()
       await editOrReplyView(ctx, {
-        text: 'Добавление канала\n\nНажмите кнопку «Выбрать канал» под полем ввода (откроется список ваших каналов), либо отправьте ссылку t.me/<канал> / перешлите пост из канала.',
+        text: bt(
+          lang,
+          'Добавление канала\n\nНажмите кнопку «Выбрать канал» под полем ввода (откроется список ваших каналов), либо отправьте ссылку t.me/<канал> / перешлите пост из канала.',
+          'Add Channel\n\nTap "Select Channel" below the input bar to pick from your channels, or send a t.me/<channel> link / forward a channel post.',
+        ),
         replyMarkup: {
-          inline_keyboard: [[{ text: '« Назад к каналам', callback_data: 'menu:channels' }]],
+          inline_keyboard: [[{ text: bt(lang, '« Назад к каналам', '« Back to Channels'), callback_data: 'menu:channels' }]],
         },
       })
-      const aux = await ctx.reply('Нажмите «Выбрать канал», чтобы выбрать публичный канал из списка:', {
-        reply_markup: {
-          resize_keyboard: true,
-          one_time_keyboard: true,
-          keyboard: [
-            [
-              {
-                text: 'Выбрать канал',
-                request_chat: {
-                  request_id: 101,
-                  chat_is_channel: true,
-                  chat_has_username: true,
-                  request_title: true,
-                  request_username: true,
+      const aux = await ctx.reply(
+        bt(
+          lang,
+          'Нажмите «Выбрать канал», чтобы выбрать публичный канал из списка:',
+          'Tap "Select Channel" to choose a public channel:',
+        ),
+        {
+          reply_markup: {
+            resize_keyboard: true,
+            one_time_keyboard: true,
+            keyboard: [
+              [
+                {
+                  text: bt(lang, 'Выбрать канал', 'Select Channel'),
+                  request_chat: {
+                    request_id: 101,
+                    chat_is_channel: true,
+                    chat_has_username: true,
+                    request_title: true,
+                    request_username: true,
+                  },
                 },
-              },
+              ],
             ],
-          ],
+          },
         },
-      })
+      )
       if (ctx.chat?.id && aux?.message_id) {
         lastAuxMsgByChat.set(ctx.chat.id, aux.message_id)
       }

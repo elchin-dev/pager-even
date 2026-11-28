@@ -13,6 +13,7 @@ import {
   buildSettingsView,
   buildStartView,
 } from '../src/bot/management.js'
+import { patchUserSettings } from '../src/routes/settings.js'
 import { createDb } from '../src/db/index.js'
 import { runMigrations } from '../src/db/migrate.js'
 import { channels, devices, googleAccounts, messages, notes, users } from '../src/db/schema.js'
@@ -770,7 +771,7 @@ test('Prompt 8 & 9: public t.me/s/<channel> digest scraper, 30m rate limit, Home
       .run()
 
     const settingsView = buildSettingsView(db, 1)
-    assert.match(settingsView.text, /Очки: подключены/)
+    assert.match(settingsView.text, /Glasses: connected/)
     assert.ok(settingsView.replyMarkup.inline_keyboard.length >= 2)
 
     const notesView = buildNotesListView(db, 1)
@@ -947,6 +948,18 @@ test('Voice note transcript cleanup and multi-note meeting brief preserve links 
     assert.ok(
       startView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'menu:devices'),
     )
+    assert.ok(
+      startView.replyMarkup.inline_keyboard.flat().some((b) => b.callback_data === 'menu:lang'),
+    )
+
+    // Switching uiLang to 'en' switches bot views to English
+    patchUserSettings(db, 1, { uiLang: 'en' })
+    const startViewEn = buildStartView(db, 1, 'test_pager_bot', 'Instructions')
+    assert.match(startViewEn.text, /Pager · Main Menu/)
+    assert.match(startViewEn.text, /Glasses:/)
+    const calViewEn = buildCalendarView(db, 1)
+    assert.match(calViewEn.text, /Status: not connected/)
+    patchUserSettings(db, 1, { uiLang: 'ru' })
 
     // pruneEndedMeetingNotes removes meeting-linked notes after meeting ends, preserving active/unlinked notes
     db.insert(googleAccounts)
