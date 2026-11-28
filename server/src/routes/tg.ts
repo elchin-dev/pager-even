@@ -3,7 +3,7 @@ import { Hono } from 'hono'
 import type { Bot } from 'grammy'
 import type { Update } from 'grammy/types'
 import { z } from 'zod'
-import { BOT_COMMANDS, createBot } from '../bot/index.js'
+import { ALLOWED_WEBHOOK_UPDATES, BOT_COMMANDS, createBot } from '../bot/index.js'
 import type { AppDb } from '../db/index.js'
 import { logger } from '../lib/logger.js'
 
@@ -50,6 +50,16 @@ export function createTgRouter(options?: TgRouterOptions): Hono {
           if (!options?.bot) {
             await bot.api.setMyCommands(BOT_COMMANDS).catch(() => {})
             await bot.api.setChatMenuButton({ menu_button: { type: 'commands' } }).catch(() => {})
+            const publicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '')
+            const secretToken = process.env.TELEGRAM_WEBHOOK_SECRET?.trim()
+            if (publicBaseUrl?.startsWith('https://') && secretToken) {
+              await bot.api
+                .setWebhook(`${publicBaseUrl}/tg/webhook`, {
+                  secret_token: secretToken,
+                  allowed_updates: ALLOWED_WEBHOOK_UPDATES,
+                })
+                .catch(() => {})
+            }
           }
         })
         .catch((err) => {
