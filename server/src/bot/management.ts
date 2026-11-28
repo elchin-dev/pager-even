@@ -40,8 +40,38 @@ const LINK_TOKEN_TTL_MS = 10 * 60 * 1000
 type PendingBotState =
   | { kind: 'edit_note'; noteId: number; expiresAt: number }
   | { kind: 'add_channel'; expiresAt: number }
+  | { kind: 'pair_glasses'; expiresAt: number }
 
 const pendingBotStates = new Map<number, PendingBotState>()
+const lastMenuMsgByChat = new Map<number, number>()
+const lastAuxMsgByChat = new Map<number, number>()
+
+async function cleanupTrackedMessages(ctx: Context, includeMenu: boolean): Promise<void> {
+  const chatId = ctx.chat?.id
+  if (!chatId) return
+  const auxId = lastAuxMsgByChat.get(chatId)
+  if (auxId !== undefined) {
+    lastAuxMsgByChat.delete(chatId)
+    await ctx.api.deleteMessage(chatId, auxId).catch(() => {})
+  }
+  if (includeMenu) {
+    const menuId = lastMenuMsgByChat.get(chatId)
+    if (menuId !== undefined) {
+      lastMenuMsgByChat.delete(chatId)
+      await ctx.api.deleteMessage(chatId, menuId).catch(() => {})
+    }
+  }
+}
+
+export async function sendCleanMenuView(ctx: Context, view: BotView): Promise<void> {
+  await cleanupTrackedMessages(ctx, true)
+  const opts =
+    view.replyMarkup.inline_keyboard.length > 0 ? { reply_markup: view.replyMarkup } : undefined
+  const sent = await ctx.reply(view.text, opts)
+  if (ctx.chat?.id && sent?.message_id) {
+    lastMenuMsgByChat.set(ctx.chat.id, sent.message_id)
+  }
+}
 
 function setPendingState(tgUserId: number, state: PendingBotState): void {
   pendingBotStates.set(tgUserId, state)
@@ -106,24 +136,29 @@ type BotView = {
 }
 
 async function editOrReplyView(ctx: Context, view: BotView): Promise<void> {
+  await cleanupTrackedMessages(ctx, false)
   const opts =
     view.replyMarkup.inline_keyboard.length > 0 ? { reply_markup: view.replyMarkup } : undefined
   if (ctx.callbackQuery) {
     try {
       await ctx.editMessageText(view.text, opts)
+      const msgId = ctx.callbackQuery.message?.message_id
+      if (ctx.chat?.id && msgId) {
+        lastMenuMsgByChat.set(ctx.chat.id, msgId)
+      }
       return
     } catch {
       // fallback to reply if message is unchanged or not editable
     }
   }
-  await ctx.reply(view.text, opts)
+  await sendCleanMenuView(ctx, view)
 }
 
 export function buildStartView(
   db: AppDb,
   userId: number,
   _botUsername?: string,
-  connectInstructions?: string,
+  _connectInstructions?: string,
 ): BotView {
   const user = db.select().from(users).where(eq(users.id, userId)).get()
   const activeDevices = db
@@ -154,9 +189,6 @@ export function buildStartView(
     `Google Calendar: ${calOk ? (gAcc?.email ?? 'подключён') : 'не подключён'}`,
     `Заметки: ${notesCount} · Каналы: ${channelsCount}`,
   ]
-  if ((!glassesOk || !bizOk) && connectInstructions) {
-    lines.push('', connectInstructions)
-  }
 
   return {
     text: lines.join('\n'),
@@ -256,9 +288,18 @@ export function buildSettingsView(
     glassesLine,
     bizLine,
     calLine,
-    '',
-    'Любой текст или голосовое сообщение в этом чате сохраняется как заметка. Напоминания приходят только на очки.',
   )
+  if (activeDevices.length === 0) {
+    lines.push(
+      '',
+      'Чтобы подключить очки: откройте Pager на очках и отправьте 6-значный код в этот чат.',
+    )
+  }
+  if (!user?.businessConnectionId || !user.isEnabled) {
+    lines.push(
+      'Telegram Business: Профиль → Изменить → Автоматизация чатов / Chatbots → подключите бота.',
+    )
+  }
   if (options?.confirmUnpair) {
     lines.push('', 'Отвязать все очки и сбросить подключение?')
   }
@@ -272,13 +313,13 @@ export function buildSettingsView(
         [{ text: '« Главное меню', callback_data: 'menu:home' }],
       ]
     : [
-        ...(activeDevices.length > 0
-          ? [[{ text: 'Отвязать очки', callback_data: 'st:glasses:unpair_ask' }]]
-          : []),
         [
+          activeDevices.length > 0
+            ? { text: 'Отвязать очки', callback_data: 'st:glasses:unpair_ask' }
+            : { text: 'Подключить очки', callback_data: 'st:glasses:pair' },
           { text: 'Обновить статус', callback_data: 'menu:devices' },
-          { text: '« Главное меню', callback_data: 'menu:home' },
         ],
+        [{ text: '« Главное меню', callback_data: 'menu:home' }],
       ]
 
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: keyboard } }
@@ -653,16 +694,14 @@ export function registerBotManagement(params: {
   bot.command('settings', async (ctx) => {
     if (!ctx.from) return
     const user = upsertTgUserLocal(db, ctx.from)
-    const view = buildSettingsView(db, user.id)
-    await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+    await sendCleanMenuView(ctx, buildSettingsView(db, user.id))
   })
 
   bot.command('notes', async (ctx) => {
     if (!ctx.from) return
     const user = upsertTgUserLocal(db, ctx.from)
     await pruneEndedMeetingNotes({ db, userId: user.id, calendarClient }).catch(() => 0)
-    const view = buildNotesListView(db, user.id)
-    await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+    await sendCleanMenuView(ctx, buildNotesListView(db, user.id))
   })
 
   bot.command('channels', async (ctx) => {
@@ -673,8 +712,7 @@ export function registerBotManagement(params: {
       await trySubscribeChannel(ctx, user.id, arg)
       return
     }
-    const view = buildChannelsView(db, user.id)
-    await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+    await sendCleanMenuView(ctx, buildChannelsView(db, user.id))
   })
 
   // Voice or audio sent directly to the bot in private chat -> transcribe & save as note
@@ -889,6 +927,18 @@ export function registerBotManagement(params: {
       return
     }
 
+    if (data === 'st:glasses:pair') {
+      setPendingState(from.id, { kind: 'pair_glasses', expiresAt: Date.now() + 10 * 60_000 })
+      await ctx.answerCallbackQuery()
+      await editOrReplyView(ctx, {
+        text: 'Подключение очков\n\nОткройте приложение Pager на очках Even Realities G2 и отправьте сюда 6-значный код с экрана:',
+        replyMarkup: {
+          inline_keyboard: [[{ text: '« Назад к статусу', callback_data: 'menu:devices' }]],
+        },
+      })
+      return
+    }
+
     if (data === 'st:glasses:unpair_ask') {
       await ctx.answerCallbackQuery()
       await editOrReplyView(ctx, buildSettingsView(db, user.id, { confirmUnpair: true }))
@@ -1091,7 +1141,7 @@ export function registerBotManagement(params: {
           inline_keyboard: [[{ text: '« Назад к каналам', callback_data: 'menu:channels' }]],
         },
       })
-      await ctx.reply('Нажмите «Выбрать канал», чтобы выбрать публичный канал из списка:', {
+      const aux = await ctx.reply('Нажмите «Выбрать канал», чтобы выбрать публичный канал из списка:', {
         reply_markup: {
           resize_keyboard: true,
           one_time_keyboard: true,
@@ -1111,6 +1161,9 @@ export function registerBotManagement(params: {
           ],
         },
       })
+      if (ctx.chat?.id && aux?.message_id) {
+        lastAuxMsgByChat.set(ctx.chat.id, aux.message_id)
+      }
       return
     }
 

@@ -118,8 +118,8 @@ test('migrations create all tables and webhook handles start, business_connectio
   assert.equal(startRes.status, 200)
   assert.equal(apiCalls.length, 1)
   assert.equal(apiCalls[0]?.method, 'sendMessage')
-  assert.match(String(apiCalls[0]?.payload.text), /Автоматизация чатов → @pager_even_bot/)
-  assert.match(String(apiCalls[0]?.payload.text), /Telegram Business → Chatbots/)
+  assert.match(String(apiCalls[0]?.payload.text), /Pager · Главное меню/)
+  assert.match(String(apiCalls[0]?.payload.text), /Очки: не подключены/)
 
   // 3) business_connection upsert
   const connRes = await app.request('/tg/webhook', {

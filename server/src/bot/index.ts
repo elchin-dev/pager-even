@@ -27,7 +27,7 @@ import { evaluateProposedMeeting } from '../lib/schedule-conflict.js'
 import { invalidateHomeCalendarCache } from '../routes/home.js'
 import { getUserSettings } from '../routes/settings.js'
 import { transcodeMediaToWav16k, type TranscodeMediaToWavFn } from '../voice/transcode.js'
-import { buildCalendarView, buildStartView, registerBotManagement } from './management.js'
+import { buildCalendarView, buildStartView, registerBotManagement, sendCleanMenuView } from './management.js'
 
 const MAX_INCOMING_MEDIA_BYTES = 20 * 1024 * 1024
 const MAX_INCOMING_MEDIA_DURATION_SEC = 5 * 60
@@ -301,8 +301,8 @@ export function createBot(
         userId: user.id,
         tgUserId: ctx.from.id,
       })
-      const view = buildStartView(db, user.id, botUsername, buildConnectInstructions(botUsername))
-      await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+      const view = buildStartView(db, user.id, botUsername)
+      await sendCleanMenuView(ctx, view)
       return
     }
 
@@ -354,8 +354,7 @@ export function createBot(
     const user = upsertTgUser(db, from)
     const gAcc = db.select().from(googleAccounts).where(eq(googleAccounts.userId, user.id)).get()
     if (gAcc) {
-      const view = buildCalendarView(db, user.id)
-      await ctx.reply(view.text, { reply_markup: view.replyMarkup })
+      await sendCleanMenuView(ctx, buildCalendarView(db, user.id))
       return
     }
 
