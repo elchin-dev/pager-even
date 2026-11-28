@@ -35,6 +35,7 @@ import {
   runTaskAndPromiseReminderTick,
 } from '../src/lib/notes-service.js'
 import { generateMeetingBriefSummary } from '../src/lib/meetings-service.js'
+import { evaluateProposedMeeting, localizeProposedMeeting } from '../src/lib/schedule-conflict.js'
 import { parseProposedMeetingTime } from '../src/lib/time-parser.js'
 import { createMeetingsRouter } from '../src/routes/meetings.js'
 import { createMsgRouter } from '../src/routes/msg.js'
@@ -1022,6 +1023,162 @@ test('Voice note transcript cleanup and multi-note meeting brief preserve links 
     assert.ok(!remainingNotes.some((n) => n.meetingEventId === 'ev_ended_1'))
     assert.ok(remainingNotes.some((n) => n.meetingEventId === 'ev_multi_1'))
     assert.ok(remainingNotes.some((n) => n.text === 'Обычная заметка без встречи'))
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('Meeting localization (EN) and no duplicate suggestCreateMeeting after meeting creation', async () => {
+  const { sqlite, db } = createDb(':memory:')
+  runMigrations(db)
+
+  try {
+    const nowMs = Date.now()
+    const lunchEn = parseProposedMeetingTime(
+      'Can we meet tomorrow at 15:00?',
+      Date.parse('2026-11-28T05:00:00.000Z'),
+      'Asia/Tashkent',
+      'en',
+    )
+    assert.ok(lunchEn)
+    assert.equal(lunchEn.displayWhen, 'Tomorrow 15:00-15:30')
+    assert.equal(lunchEn.shortWhen, 'tomorrow 15:00')
+
+    const evalRu = evaluateProposedMeeting({
+      fromName: 'Alex',
+      text: 'Давай встретимся завтра в 15:00?',
+      events: [],
+      nowMs: Date.parse('2026-11-28T05:00:00.000Z'),
+      tz: 'Asia/Tashkent',
+      lang: 'ru',
+    })
+    assert.ok(evalRu)
+    assert.equal(evalRu.displayWhen, 'Завтра 15:00-15:30')
+
+    const localized = localizeProposedMeeting(evalRu, {
+      nowMs: Date.parse('2026-11-28T05:00:00.000Z'),
+      tz: 'Asia/Tashkent',
+      lang: 'en',
+    })
+    assert.equal(localized.title, 'Meeting: Alex')
+    assert.equal(localized.displayWhen, 'Tomorrow 15:00-15:30')
+    assert.equal(localized.shortWhen, 'tomorrow 15:00')
+
+    // Setup user, device, and message with proposedMeeting
+    db.insert(users)
+      .values({
+        id: 1,
+        tgUserId: 1001,
+        tgName: 'Owner',
+        businessConnectionId: 'bc_dup',
+        canReply: true,
+        isEnabled: true,
+        tz: 'Asia/Tashkent',
+        createdAt: nowMs,
+      })
+      .run()
+    const token = generateDeviceToken()
+    db.insert(devices)
+      .values({ userId: 1, tokenHash: sha256Hex(token), createdAt: nowMs, revokedAt: null })
+      .run()
+    db.insert(googleAccounts)
+      .values({
+        userId: 1,
+        email: 'owner@example.com',
+        refreshTokenEnc: encryptSecret('rt'),
+        scope: 'https://www.googleapis.com/auth/calendar.events',
+        updatedAt: nowMs,
+      })
+      .run()
+
+    const pmFuture = evaluateProposedMeeting({
+      fromName: 'Alex',
+      text: 'Meet tomorrow at 15:00?',
+      events: [],
+      nowMs,
+      tz: 'Asia/Tashkent',
+      lang: 'en',
+    })
+    assert.ok(pmFuture)
+
+    const msgInserted = db
+      .insert(messages)
+      .values({
+        userId: 1,
+        chatId: 5001,
+        tgMessageId: 901,
+        fromTgUserId: 5001,
+        fromName: 'Alex',
+        businessConnectionId: 'bc_dup',
+        isFromOwner: false,
+        text: 'Meet tomorrow at 15:00?',
+        aiJson: JSON.stringify({
+          priority: 'needs_reply',
+          intent: 'meeting',
+          gist: 'Meet tomorrow 15:00',
+          drafts: [{ lens: 'Yes, sure', text: 'Yes, sure' }],
+          proposedMeeting: pmFuture,
+        }),
+        receivedAt: nowMs,
+        status: 'new',
+        expiresAt: nowMs + 48 * 3600_000,
+      })
+      .returning()
+      .get()
+
+    const calendarEvents: Array<{ id: string; summary: string; startMs: number; endMs: number; allDay: boolean }> = []
+    const app = createApp({
+      db,
+      nowProvider: () => nowMs,
+      sendTelegramMessage: async () => ({ messageId: 902 }),
+      calendarClient: {
+        async listUpcomingEvents() {
+          return calendarEvents
+        },
+        async createEvent(p) {
+          calendarEvents.push({
+            id: 'ev_new_1',
+            summary: p.summary,
+            startMs: Date.parse(p.startIso),
+            endMs: Date.parse(p.endIso),
+            allDay: false,
+          })
+          return { eventId: 'ev_new_1' }
+        },
+      },
+    })
+
+    // 1) First reply -> suggestCreateMeeting: true
+    const send1 = await app.request(`/api/msg/${msgInserted.id}/send`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Yes, sure' }),
+    })
+    assert.equal(send1.status, 200)
+    const send1Body = (await send1.json()) as { suggestCreateMeeting?: boolean }
+    assert.equal(send1Body.suggestCreateMeeting, true)
+
+    // 2) Create meeting -> clears proposedMeeting from message
+    const createRes = await app.request('/api/meetings/create', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: pmFuture.title,
+        startIso: pmFuture.startIso,
+        endIso: pmFuture.endIso,
+      }),
+    })
+    assert.equal(createRes.status, 201)
+
+    // 3) Second reply -> suggestCreateMeeting must NOT be true
+    const send2 = await app.request(`/api/msg/${msgInserted.id}/send`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: 'Yes, sure' }),
+    })
+    assert.equal(send2.status, 200)
+    const send2Body = (await send2.json()) as { suggestCreateMeeting?: boolean }
+    assert.ok(!send2Body.suggestCreateMeeting)
   } finally {
     sqlite.close()
   }

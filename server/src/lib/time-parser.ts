@@ -185,6 +185,7 @@ export function resolvePromiseReminderTimes(
   replyText: string,
   nowMs: number,
   tz: string,
+  lang: 'ru' | 'en' = 'ru',
 ): {
   defaultOption: PromiseTimeOption
   altOptions: PromiseTimeOption[]
@@ -256,7 +257,15 @@ export function resolvePromiseReminderTimes(
   const hhmm = formatTimeHHMM(targetMs, tz)
 
   let defaultLabel: string
-  if (targetKey === todayKey) {
+  if (lang === 'en') {
+    if (targetKey === todayKey) {
+      defaultLabel = `Yes, today at ${hhmm}`
+    } else if (targetKey === tomorrowKey) {
+      defaultLabel = `Yes, tomorrow at ${hhmm}`
+    } else {
+      defaultLabel = `Yes, at ${hhmm}`
+    }
+  } else if (targetKey === todayKey) {
     defaultLabel = `Да, сегодня в ${hhmm}`
   } else if (targetKey === tomorrowKey) {
     defaultLabel = `Да, завтра в ${hhmm}`
@@ -264,11 +273,18 @@ export function resolvePromiseReminderTimes(
     defaultLabel = `Да, в ${hhmm}`
   }
 
-  const altOptions: PromiseTimeOption[] = [
-    { label: 'Через 1 час', remindAt: nowMs + 3600_000 },
-    { label: 'Завтра 9:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 9, 0) },
-    { label: 'Завтра 19:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 19, 0) },
-  ]
+  const altOptions: PromiseTimeOption[] =
+    lang === 'en'
+      ? [
+          { label: 'In 1 hour', remindAt: nowMs + 3600_000 },
+          { label: 'Tomorrow 9:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 9, 0) },
+          { label: 'Tomorrow 19:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 19, 0) },
+        ]
+      : [
+          { label: 'Через 1 час', remindAt: nowMs + 3600_000 },
+          { label: 'Завтра 9:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 9, 0) },
+          { label: 'Завтра 19:00', remindAt: localClockToEpochMs(nowMs, tz, 1, 19, 0) },
+        ]
 
   return {
     defaultOption: { label: defaultLabel, remindAt: targetMs },
@@ -291,6 +307,7 @@ export function parseProposedMeetingTime(
   text: string,
   nowMs: number,
   tz: string,
+  lang: 'ru' | 'en' = 'ru',
 ): ProposedMeetingTime | null {
   const lower = text.toLowerCase()
   const isLunchMention =
@@ -344,7 +361,17 @@ export function parseProposedMeetingTime(
   const endHHMM = formatTimeHHMM(endMs, tz)
 
   const dayWordCap =
-    targetKey === todayKey ? 'Сегодня' : targetKey === tomorrowKey ? 'Завтра' : 'Послезавтра'
+    lang === 'en'
+      ? targetKey === todayKey
+        ? 'Today'
+        : targetKey === tomorrowKey
+          ? 'Tomorrow'
+          : 'Day after tomorrow'
+      : targetKey === todayKey
+        ? 'Сегодня'
+        : targetKey === tomorrowKey
+          ? 'Завтра'
+          : 'Послезавтра'
   const dayWordLow = dayWordCap.toLowerCase()
 
   return {

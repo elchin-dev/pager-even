@@ -25,6 +25,7 @@ import {
 } from '../lib/meetings-service.js'
 import { toOriginalLens } from '../lib/translit.js'
 import type { AuthEnv } from '../middleware/auth.js'
+import { invalidateHomeCalendarCache } from './home.js'
 import type { SendTelegramMessageFn } from './msg.js'
 
 export function createMeetingsRouter(options?: {
@@ -150,6 +151,29 @@ export function createMeetingsRouter(options?: {
         endIso: parsed.data.endIso,
         timeZone: tz,
       })
+      invalidateHomeCalendarCache(authUser.id)
+      try {
+        const now = options?.nowProvider ? options.nowProvider() : Date.now()
+        const activeMsgs = db
+          .select({ id: messages.id, aiJson: messages.aiJson })
+          .from(messages)
+          .where(and(eq(messages.userId, authUser.id), gt(messages.expiresAt, now)))
+          .all()
+        for (const m of activeMsgs) {
+          if (!m.aiJson) continue
+          const parsedAi = JSON.parse(m.aiJson) as Record<string, unknown>
+          const pm = parsedAi.proposedMeeting as { startIso?: string } | null | undefined
+          if (pm?.startIso === parsed.data.startIso) {
+            delete parsedAi.proposedMeeting
+            db.update(messages)
+              .set({ aiJson: JSON.stringify(parsedAi) })
+              .where(eq(messages.id, m.id))
+              .run()
+          }
+        }
+      } catch {
+        // Non-fatal cleanup
+      }
       logger.info('meeting_created', { userId: authUser.id, hasBrief: Boolean(parsed.data.description) })
       return c.json({ ok: true, eventId: created.eventId }, 201)
     } catch (err) {

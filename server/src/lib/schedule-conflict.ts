@@ -49,6 +49,7 @@ function findNearbyFreeSlots(
   nowMs: number,
   tz: string,
   count = 3,
+  lang: 'ru' | 'en' = 'ru',
 ): ProposedAltSlot[] {
   const candidates: number[] = []
   // Check slots every 30 minutes after the base start up to +5 hours first
@@ -72,9 +73,27 @@ function findNearbyFreeSlots(
     const startHHMM = formatTimeHHMM(startMs, tz)
     const endHHMM = formatTimeHHMM(endMs, tz)
     const key = getLocalDateKey(startMs, tz)
-    const dayPrefix = key === todayKey ? 'Сегодня' : key === tomorrowKey ? 'Завтра' : ''
+    const dayPrefix =
+      lang === 'en'
+        ? key === todayKey
+          ? 'Today'
+          : key === tomorrowKey
+            ? 'Tomorrow'
+            : ''
+        : key === todayKey
+          ? 'Сегодня'
+          : key === tomorrowKey
+            ? 'Завтра'
+            : ''
     const displayWhen = dayPrefix ? `${dayPrefix} ${startHHMM}-${endHHMM}` : `${startHHMM}-${endHHMM}`
-    const label = dayPrefix === 'Завтра' ? `Завтра ${startHHMM}` : `В ${startHHMM}`
+    const label =
+      lang === 'en'
+        ? dayPrefix === 'Tomorrow'
+          ? `Tomorrow ${startHHMM}`
+          : `At ${startHHMM}`
+        : dayPrefix === 'Завтра'
+          ? `Завтра ${startHHMM}`
+          : `В ${startHHMM}`
 
     out.push({
       label,
@@ -98,13 +117,24 @@ export function evaluateProposedMeeting(params: {
   events: CalendarEventItem[]
   nowMs: number
   tz: string
+  lang?: 'ru' | 'en'
 }): ProposedMeetingEvaluation | null {
-  const parsed = parseProposedMeetingTime(params.text, params.nowMs, params.tz)
+  const lang = params.lang === 'en' ? 'en' : 'ru'
+  const parsed = parseProposedMeetingTime(params.text, params.nowMs, params.tz, lang)
   if (!parsed) return null
 
-  const shortSender = toOriginalLens(params.fromName.split(/\s+/)[0] || params.fromName, 16) || 'Контакт'
+  const shortSender =
+    toOriginalLens(params.fromName.split(/\s+/)[0] || params.fromName, 16) ||
+    (lang === 'en' ? 'Contact' : 'Контакт')
   const isCall = /(созвон|звонок|зум|zoom|call)/iu.test(params.text)
-  const title = isCall ? `Созвон: ${shortSender}` : `Встреча: ${shortSender}`
+  const title =
+    lang === 'en'
+      ? isCall
+        ? `Call: ${shortSender}`
+        : `Meeting: ${shortSender}`
+      : isCall
+        ? `Созвон: ${shortSender}`
+        : `Встреча: ${shortSender}`
 
   const overlapping = hasOverlap(params.events, parsed.startMs, parsed.endMs)
   const altSlots = findNearbyFreeSlots(
@@ -113,6 +143,7 @@ export function evaluateProposedMeeting(params: {
     params.nowMs,
     params.tz,
     3,
+    lang,
   )
 
   if (!overlapping) {
@@ -130,7 +161,7 @@ export function evaluateProposedMeeting(params: {
     }
   }
 
-  const busyTitle = toOriginalLens(overlapping.summary, 22) || 'Встреча'
+  const busyTitle = toOriginalLens(overlapping.summary, 22) || (lang === 'en' ? 'Meeting' : 'Встреча')
   const busyStart = formatTimeHHMM(overlapping.startMs, params.tz)
   const busyEnd = formatTimeHHMM(overlapping.endMs, params.tz)
   const shortBusyRange =
@@ -141,9 +172,14 @@ export function evaluateProposedMeeting(params: {
   const firstFreeHHMM = altSlots[0]
     ? formatTimeHHMM(Date.parse(altSlots[0].startIso), params.tz)
     : null
-  const freeReplyDraft = firstFreeHHMM
-    ? toOriginalLens(`Занят, давай в ${firstFreeHHMM}?`, 32)
-    : toOriginalLens('В это время занят, позже?', 32)
+  const freeReplyDraft =
+    lang === 'en'
+      ? firstFreeHHMM
+        ? toOriginalLens(`Busy, how about ${firstFreeHHMM}?`, 32)
+        : toOriginalLens('Busy then, later?', 32)
+      : firstFreeHHMM
+        ? toOriginalLens(`Занят, давай в ${firstFreeHHMM}?`, 32)
+        : toOriginalLens('В это время занят, позже?', 32)
 
   return {
     title,
@@ -158,9 +194,95 @@ export function evaluateProposedMeeting(params: {
       title: busyTitle,
       start: busyStart,
       end: busyEnd,
-      cardLine: `У тебя ${busyTitle} ${shortBusyRange}`,
+      cardLine:
+        lang === 'en'
+          ? `You have ${busyTitle} ${shortBusyRange}`
+          : `У тебя ${busyTitle} ${shortBusyRange}`,
       freeReplyDraft,
     },
+    altSlots,
+  }
+}
+
+export function localizeProposedMeeting(
+  pm: ProposedMeetingEvaluation,
+  params: { nowMs: number; tz: string; lang: 'ru' | 'en' },
+): ProposedMeetingEvaluation {
+  const { nowMs, tz, lang } = params
+  const todayKey = getLocalDateKey(nowMs, tz)
+  const tomorrowKey = getLocalDateKey(nowMs + 24 * 60 * 60 * 1000, tz)
+
+  const formatDayWord = (ms: number): string => {
+    const key = getLocalDateKey(ms, tz)
+    if (lang === 'en') {
+      return key === todayKey ? 'Today' : key === tomorrowKey ? 'Tomorrow' : 'Day after tomorrow'
+    }
+    return key === todayKey ? 'Сегодня' : key === tomorrowKey ? 'Завтра' : 'Послезавтра'
+  }
+
+  const startHHMM = formatTimeHHMM(pm.startMs, tz)
+  const endHHMM = formatTimeHHMM(pm.endMs, tz)
+  const dayWord = formatDayWord(pm.startMs)
+  const title =
+    lang === 'en'
+      ? pm.title
+          .replace(/^Созвон:/u, 'Call:')
+          .replace(/^Встреча:/u, 'Meeting:')
+          .replace(/^Контакт$/u, 'Contact')
+      : pm.title
+          .replace(/^Call:/u, 'Созвон:')
+          .replace(/^Meeting:/u, 'Встреча:')
+          .replace(/^Contact$/u, 'Контакт')
+
+  const altSlots = pm.altSlots.map((slot) => {
+    const sMs = Date.parse(slot.startIso)
+    const eMs = Date.parse(slot.endIso)
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs)) return slot
+    const sHHMM = formatTimeHHMM(sMs, tz)
+    const eHHMM = formatTimeHHMM(eMs, tz)
+    const key = getLocalDateKey(sMs, tz)
+    const dayPrefix =
+      lang === 'en'
+        ? key === todayKey
+          ? 'Today'
+          : key === tomorrowKey
+            ? 'Tomorrow'
+            : ''
+        : key === todayKey
+          ? 'Сегодня'
+          : key === tomorrowKey
+            ? 'Завтра'
+            : ''
+    return {
+      ...slot,
+      displayWhen: dayPrefix ? `${dayPrefix} ${sHHMM}-${eHHMM}` : `${sHHMM}-${eHHMM}`,
+      label:
+        lang === 'en'
+          ? dayPrefix === 'Tomorrow'
+            ? `Tomorrow ${sHHMM}`
+            : `At ${sHHMM}`
+          : dayPrefix === 'Завтра'
+            ? `Завтра ${sHHMM}`
+            : `В ${sHHMM}`,
+    }
+  })
+
+  const conflict = pm.conflict
+    ? {
+        ...pm.conflict,
+        cardLine:
+          lang === 'en'
+            ? pm.conflict.cardLine.replace(/^У тебя\s+/u, 'You have ')
+            : pm.conflict.cardLine.replace(/^You have\s+/u, 'У тебя '),
+      }
+    : null
+
+  return {
+    ...pm,
+    title,
+    displayWhen: `${dayWord} ${startHHMM}-${endHHMM}`,
+    shortWhen: `${dayWord.toLowerCase()} ${startHHMM}`,
+    conflict,
     altSlots,
   }
 }

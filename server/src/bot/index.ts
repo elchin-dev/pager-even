@@ -418,12 +418,14 @@ export function createBot(
       logger.warn('triage_calendar_fetch_failed', { userId: params.ownerId })
     }
 
+    const ownerCfg = getUserSettings(db, params.ownerId)
     const proposed = evaluateProposedMeeting({
       fromName: params.fromDisplayName,
       text: params.text,
       events: calendarConnected ? upcomingEvents : [],
       nowMs: params.nowMs,
       tz: params.tz,
+      lang: ownerCfg.uiLang,
     })
 
     const calendarContextLines: string[] = []

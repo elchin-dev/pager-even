@@ -2364,6 +2364,7 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         return
       }
       stopSendTimer()
+      isActionInFlight = true
       void createCalendarMeeting(bridge, {
         title: pm.title,
         startIso: pm.startIso,
@@ -2371,11 +2372,18 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
         description,
       })
         .then(() => {
+          isActionInFlight = false
           activeProposedMeeting = null
           preparedBrief = null
+          if (activeCard) {
+            activeCard = { ...activeCard, proposedMeeting: undefined }
+          }
           return returnToHome()
         })
-        .catch(() => openNewMeetingScreen(pm, proposedMeetingChatId))
+        .catch(() => {
+          isActionInFlight = false
+          return openNewMeetingScreen(pm, proposedMeetingChatId)
+        })
     }, 1000)
   }
 

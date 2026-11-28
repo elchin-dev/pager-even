@@ -21,9 +21,9 @@ import {
   type GoogleCalendarClient,
 } from '../lib/google-calendar.js'
 import { logger } from '../lib/logger.js'
-import { formatTimeHHMM } from '../lib/meetings-service.js'
+import { fetchUserUpcomingMeetings, formatTimeHHMM } from '../lib/meetings-service.js'
 import { extractPromiseTaskWithAi } from '../lib/notes-service.js'
-import type { ProposedMeetingEvaluation } from '../lib/schedule-conflict.js'
+import { localizeProposedMeeting, type ProposedMeetingEvaluation } from '../lib/schedule-conflict.js'
 import { resolvePromiseReminderTimes } from '../lib/time-parser.js'
 import { toOriginalLens } from '../lib/translit.js'
 import type { AuthEnv } from '../middleware/auth.js'
@@ -221,7 +221,17 @@ export function createMsgRouter(options?: {
     }))
 
     const userCfg = getUserSettings(db, authUser.id)
+    const owner = db.select().from(users).where(eq(users.id, authUser.id)).get()
+    const tz = resolveUserTimeZone(owner?.tz)
     const now = Date.now()
+    const localizedProposed = extras.proposedMeeting
+      ? localizeProposedMeeting(extras.proposedMeeting, { nowMs: now, tz, lang: userCfg.uiLang })
+      : null
+    const localizedConflictLine =
+      localizedProposed?.conflict?.cardLine ??
+      (extras.conflictLine && userCfg.uiLang === 'en'
+        ? extras.conflictLine.replace(/^У тебя\s+/u, 'You have ')
+        : extras.conflictLine)
     const threadRows = db
       .select()
       .from(messages)
@@ -290,8 +300,8 @@ export function createMsgRouter(options?: {
       fullText: fullText || compactGist,
       hasMore: true,
       text: toOriginalLens(row.text || '[media]', 120),
-      ...(extras.conflictLine ? { conflictLine: extras.conflictLine } : {}),
-      ...(extras.proposedMeeting ? { proposedMeeting: extras.proposedMeeting } : {}),
+      ...(localizedConflictLine ? { conflictLine: localizedConflictLine } : {}),
+      ...(localizedProposed ? { proposedMeeting: localizedProposed } : {}),
       ...(media ? { media } : {}),
       ...(transcript ? { transcript } : {}),
       drafts,
@@ -421,8 +431,9 @@ export function createMsgRouter(options?: {
         .run()
     })
 
+    const userCfg = getUserSettings(db, authUser.id)
     const tz = resolveUserTimeZone(owner?.tz)
-    const promiseTimes = resolvePromiseReminderTimes(replyText, now, tz)
+    const promiseTimes = resolvePromiseReminderTimes(replyText, now, tz, userCfg.uiLang)
     let promiseSuggestion:
       | {
           chatId: number
@@ -453,7 +464,8 @@ export function createMsgRouter(options?: {
         chatId: row.chatId,
         messageId: row.id,
         contactName: shortContact,
-        headerSentTo: `Отправлено: ${shortContact}`,
+        headerSentTo:
+          userCfg.uiLang === 'en' ? `Sent to: ${shortContact}` : `Отправлено: ${shortContact}`,
         replyText: toOriginalLens(replyText, 48),
         promptQuestion: extracted.promptQuestion,
         taskText: extracted.taskText,
@@ -468,8 +480,40 @@ export function createMsgRouter(options?: {
       /^\s*(да|ок|окей|хорошо|добро|давай|соглас|буду|смогу|свобод|подключ|подойдет|подойдёт|yes|sure|ok|okay|sounds good|let's)(?![\p{L}\p{N}])/iu.test(
         replyText,
       ) || /(да,\s*давай|давай\s+в|да,\s*свобод)/iu.test(replyText)
+
+    const proposedMeeting = extras.proposedMeeting
+      ? localizeProposedMeeting(extras.proposedMeeting, {
+          nowMs: now,
+          tz,
+          lang: userCfg.uiLang,
+        })
+      : null
+
+    let alreadyScheduledAtSlot = false
+    if (!promiseSuggestion && proposedMeeting && isAffirmativeReply) {
+      try {
+        const fetched = await fetchUserUpcomingMeetings({
+          db,
+          userId: authUser.id,
+          calendarClient,
+          nowMs: now,
+          horizonHours: 72,
+        })
+        if (fetched.connected) {
+          alreadyScheduledAtSlot = fetched.events.some(
+            (ev) =>
+              !ev.allDay &&
+              ev.startMs < proposedMeeting.endMs &&
+              ev.endMs > proposedMeeting.startMs,
+          )
+        }
+      } catch {
+        // Keep suggestion if calendar check fails
+      }
+    }
+
     const suggestCreateMeeting = Boolean(
-      !promiseSuggestion && extras.proposedMeeting && isAffirmativeReply,
+      !promiseSuggestion && proposedMeeting && isAffirmativeReply && !alreadyScheduledAtSlot,
     )
 
     logger.info('msg_replied', {
@@ -485,8 +529,8 @@ export function createMsgRouter(options?: {
       ok: true,
       tgMessageId: sent.messageId,
       ...(promiseSuggestion ? { promiseSuggestion } : {}),
-      ...(suggestCreateMeeting && extras.proposedMeeting
-        ? { suggestCreateMeeting: true, proposedMeeting: extras.proposedMeeting }
+      ...(suggestCreateMeeting && proposedMeeting
+        ? { suggestCreateMeeting: true, proposedMeeting }
         : {}),
     })
   })
