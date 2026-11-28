@@ -7,3 +7,6 @@ data/
 dist/
 *.ehpk
 .DS_Store
+AGENTS.md
+docs/
+pager/
