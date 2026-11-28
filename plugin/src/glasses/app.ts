@@ -2511,6 +2511,12 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
       },
       onSync: (syncEvt) => {
         const scope = syncEvt?.scope ?? 'all'
+        if (scope === 'all') {
+          inboxItems = []
+          inboxCounts = { urgent: 0, all: 0 }
+          lastInboxSignature = ''
+          lastInboxRebuildAt = 0
+        }
         if (screen === 'home' || screen === 'home-error') {
           lastHomeSignature = ''
           scheduleHomeRefresh(true)
