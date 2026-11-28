@@ -2563,7 +2563,21 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     activeCard = null
     cardDraftIndex = 0
     screen = 'inbox'
+    if (lastInboxRebuildAt > 0) {
+      // Show cached inbox immediately on tap, then refresh in background if changed
+      renderPhoneInbox(inboxItems.length)
+      await bridge.rebuildPageContainer(
+        new RebuildPageContainer(buildInboxPayload(inboxItems, feedMode, inboxCounts)),
+      )
+      await refreshInboxNow(undefined, false)
+      return
+    }
     lastInboxSignature = ''
+    await bridge.rebuildPageContainer(
+      new RebuildPageContainer(
+        buildInboxPayload([], feedMode, inboxCounts, t('Загрузка…', 'Loading…')),
+      ),
+    )
     await refreshInboxNow(undefined, true)
   }
 
