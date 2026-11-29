@@ -2790,6 +2790,20 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     )
   }
 
+  function removeChatFromInboxCache(chatId?: number): void {
+    if (chatId !== undefined) {
+      inboxItems = inboxItems.filter((it) => it.chatId !== chatId)
+    }
+    lastInboxSignature = ''
+    lastInboxRebuildAt = 0
+    if (homeData && homeData.messages.total > 0) {
+      homeData = {
+        ...homeData,
+        messages: { ...homeData.messages, total: Math.max(0, homeData.messages.total - 1) },
+      }
+    }
+  }
+
   async function skipActiveCard(): Promise<void> {
     if (disposed || !activeCard || isActionInFlight) return
     isActionInFlight = true
@@ -2797,15 +2811,7 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     const chatId = activeCard.chatId
     try {
       await skipMessage(bridge, cardId)
-      inboxItems = inboxItems.filter((it) => it.chatId !== chatId)
-      lastInboxSignature = ''
-      lastInboxRebuildAt = 0
-      if (homeData && homeData.messages.total > 0) {
-        homeData = {
-          ...homeData,
-          messages: { ...homeData.messages, total: Math.max(0, homeData.messages.total - 1) },
-        }
-      }
+      removeChatFromInboxCache(chatId)
       await returnToInbox()
     } catch (err) {
       if (err instanceof UnauthorizedError) {
@@ -2825,6 +2831,7 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     const currentChatId = activeCard?.chatId
     try {
       const res = await sendMessageReply(bridge, cardId, draftIndex)
+      removeChatFromInboxCache(currentChatId)
       if (res.promiseSuggestion) {
         isActionInFlight = false
         await openPromiseConfirmScreen(res.promiseSuggestion)
@@ -2965,10 +2972,12 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
     if (disposed || !activeCard || !pendingWav || isActionInFlight) return
     isActionInFlight = true
     const cardId = activeCard.id
+    const chatId = activeCard.chatId
     const wavBytes = pendingWav.wavBytes
     try {
       await sendVoiceReply(bridge, cardId, wavBytes)
       pendingWav = null
+      removeChatFromInboxCache(chatId)
       await returnToInbox()
     } catch (err) {
       if (err instanceof UnauthorizedError) {
