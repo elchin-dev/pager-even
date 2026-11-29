@@ -192,6 +192,46 @@ export function buildStartView(
   const calOk = Boolean(gAcc)
   const lang = getBotLang(db, userId)
 
+  if (!glassesOk) {
+    const lines = [
+      bt(lang, 'Pager · Главное меню', 'Pager · Main Menu'),
+      '',
+      bt(lang, 'Очки: не подключены', 'Glasses: not connected'),
+      bt(
+        lang,
+        `Google Calendar: ${calOk ? (gAcc?.email ?? 'подключён') : 'не подключён'}`,
+        `Google Calendar: ${calOk ? (gAcc?.email ?? 'connected') : 'not connected'}`,
+      ),
+      '',
+      bt(
+        lang,
+        'Откройте приложение Pager на очках Even Realities G2 и отправьте 6-значный код прямо сюда в чат.',
+        'Open Pager on Even Realities G2 and send the 6-digit pairing code right here in this chat.',
+      ),
+    ]
+    return {
+      text: lines.join('\n'),
+      replyMarkup: {
+        inline_keyboard: [
+          [
+            { text: bt(lang, `Заметки (${notesCount})`, `Notes (${notesCount})`), callback_data: 'menu:notes' },
+            { text: bt(lang, `Каналы (${channelsCount})`, `Channels (${channelsCount})`), callback_data: 'menu:channels' },
+          ],
+          [
+            { text: 'Google Calendar', callback_data: 'menu:calendar' },
+            { text: bt(lang, 'Очки и статус', 'Glasses & Status'), callback_data: 'menu:devices' },
+          ],
+          [
+            {
+              text: lang === 'en' ? 'Language: EN -> RU' : 'Язык: RU -> EN',
+              callback_data: 'menu:lang',
+            },
+          ],
+        ],
+      },
+    }
+  }
+
   const lines = [
     bt(lang, 'Pager · Главное меню', 'Pager · Main Menu'),
     '',
