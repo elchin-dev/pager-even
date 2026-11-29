@@ -209,13 +209,16 @@ async function claimPairCode(
     tgUserId: from.id,
   })
 
+  const startView = buildStartView(db, user.id)
   const hasBusinessConnection = Boolean(user.businessConnectionId && user.isEnabled)
   if (hasBusinessConnection) {
-    await ctx.reply('Glasses connected ✓')
+    await ctx.reply('Glasses connected ✓', { reply_markup: startView.replyMarkup })
     return
   }
 
-  await ctx.reply(`Glasses connected ✓\n\n${buildConnectInstructions(botUsername)}`)
+  await ctx.reply(`Glasses connected ✓\n\n${buildConnectInstructions(botUsername)}`, {
+    reply_markup: startView.replyMarkup,
+  })
 }
 
 export function createBot(
