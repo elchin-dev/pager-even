@@ -2638,11 +2638,23 @@ export async function startGlassesApp(overrideBridge?: EvenAppBridge): Promise<v
       return
     }
     const currentScreen = screen
+    const prevCard = activeCard
     isActionInFlight = true
     try {
-      const card = await fetchMessageCard(bridge, targetId ?? activeCard.id)
+      const card = await fetchMessageCard(bridge, targetId ?? prevCard.id)
       if (disposed || screen !== currentScreen) return
+      const unchanged =
+        card.id === prevCard.id &&
+        card.gist === prevCard.gist &&
+        card.fullText === prevCard.fullText &&
+        card.conflictLine === prevCard.conflictLine &&
+        card.transcript === prevCard.transcript &&
+        card.drafts.length === prevCard.drafts.length &&
+        card.drafts.every((d, i) => d.lens === prevCard.drafts[i]?.lens)
       activeCard = card
+      if (unchanged) {
+        return
+      }
       if (currentScreen === 'card') {
         cardDraftIndex = 0
         await bridge.rebuildPageContainer(
